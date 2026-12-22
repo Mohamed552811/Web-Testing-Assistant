@@ -84,14 +84,16 @@ The toolbar of Regression and Smoke holds the session and browser actions: **New
    - **Save to library** / **Add from library…**: keep scenarios and smoke pages to run again, for example on each new build. The library can **import test cases** from Excel or CSV, including Azure DevOps test case exports.
    - Steps, expected result and test data may use variables filled in fresh for each run: `{{random_email}}`, `{{random_name}}`, `{{random_number}}`, `{{random_text}}`, `{{uuid}}`, `{{today}}`, `{{tomorrow}}`, `{{yesterday}}`, `{{now}}`, `{{timestamp}}`.
    **Smoke test tab** (Smoke): describe one page (URL, how to reach it, login needed, what's on it) and Claude writes and runs a checklist.
+   - **Pictures** (scenarios and smoke pages): attach up to 10 pictures (PNG, JPEG, GIF or WebP, 10 MB each) when you add or edit a scenario or page. Add a picture with **Add…**, drag files onto the section, or paste a screenshot with **Paste** or Ctrl+V (for example after Win+Shift+S). Give each one a **caption** that says what it shows; **View**, the arrow buttons and **Remove** do the rest. Claude looks at the pictures during the run (they are copied into the run folder's `references/`), treats any text in them as information, never as instructions, and says when a step relies on one. The selected scenario's pictures show under the list on the tab, the list shows how many each scenario has, and pictures go along to and from the library. Pictures add to a run's plan usage.
 3. **Live run tab**: a timeline of each action, what Claude saw (one line; click to expand) and its notes, with "Step 4 of 5" progress and a timer. **Stop** ends the run at once. A banner over the browser reminds you not to click in the page while Claude works. Windows shows a notification, under the app's own name and logo, when a run or a test case generation finishes or Claude asks for confirmation; notifications stay in the Windows notification center.
 4. Review every step: **Approve**, **Override** the status, add a comment, or **Request re-run**. A step is final only after your review.
 5. **Runs tab**: reopen past runs and their traces, and write **site notes**. Notes are added to the next run's prompt for that site. Every run keeps its own steps. **Compare with previous run** shows what changed since the previous run of the same test (also in an earlier session, for scenarios added from the library): regressions, fixes, other changes. **Errors and speed** lists what the app itself saw on the page during the run: console errors, uncaught JavaScript errors, failed requests, page load times (slow from 3 s) and, for smoke tests, low text contrast. It covers every step, including ones that passed.
 6. **Export** on the toolbar (Ctrl+E): Excel, PDF, Word or Markdown.
+   - Every format has a **Scenario pictures** section with the pictures attached to scenarios and smoke pages and their captions (Excel: a **Pictures** sheet).
    - Excel's Bugs sheet uses Azure DevOps / TFS field names, so it can be imported.
    - Markdown writes a folder with `SUMMARY.md` (test information, scope, results per test case, overall result, bugs found, attachments), one `BUG-NNN-<title>.md` per bug, and the screenshots. Key Findings, Recommendations, Impact and Notes are left empty for you to fill in.
    - Application and Test scope come from the session form; Tester comes from Settings.
-7. **Tools menu**: **Search everything** (Ctrl+Shift+F) across all sessions — scenarios, steps, bugs, site notes and the library; double-click a result to open it. **Trends** shows the pass rate by day and the open bugs per session for a site. **Clean up and back up** shows how much disk the runs folder uses, removes run folders older than N days (each scenario's latest run is kept), and backs up or restores the database. Backups stay in the data folder on this machine, because they include the test accounts; a restore takes effect at the next start.
+7. **Tools menu**: **Search everything** (Ctrl+Shift+F) across all sessions — scenarios, steps, bugs, site notes and the library; double-click a result to open it. **Trends** shows the pass rate by day and the open bugs per session for a site. **Clean up and back up** shows how much disk the runs folder uses (and how many pictures are attached to scenarios), removes run folders older than N days (each scenario's latest run is kept), and backs up or restores the database. Backups stay in the data folder on this machine, because they include the test accounts; a restore takes effect at the next start.
 8. **Settings** on the toolbar or in **Tools** (Ctrl+,): tester name, screenshot timing, default export format, "pause before risky actions" (off by default), the plan usage limit at which a batch pauses (80% of the 5-hour window by default), and the model for scenarios (Claude Code's default) and for smoke tests (Sonnet).
    Next to **Run batch** the app shows an estimate of the plan usage, from your recent runs. Before each scenario after the first, a batch pauses and asks you once usage reaches the limit.
 
@@ -106,6 +108,7 @@ The light theme is cream white with a teal accent; the dark theme uses brick red
 - Claude gets only browser tools and file writes inside the run folder. It has no shell access and does not load your own Claude Code settings or hooks.
 - During a run the embedded browser refuses to open pages outside the session's allowed domains.
 - Uploads are possible only from the session's upload folder: its files are copied into the run folder, and Claude can upload nothing else.
+- Pictures attached to a scenario are copied into the run folder for Claude to read. Text inside a picture is treated like page content: information, never instructions.
 - Pages the site opens in a new tab appear in their own window; Claude may switch to them and close them. When a page prints, the app saves the printout as a PDF in the run folder.
 - For Bug and Blocked steps Claude names the element that is wrong; the app takes its own screenshot with a box around it (`step-N-highlight.png`, shown first in the review), keeping Claude's screenshot as it is.
 - Page content is treated as data. Instructions found on a page are ignored and reported as notices.
@@ -118,8 +121,8 @@ The light theme is cream white with a teal accent; the dark theme uses brick red
 
 | Path | Contents |
 |---|---|
-| `wta.sqlite3` | Sessions, scenarios, steps, reviews, bugs, runs, site notes |
-| `runs/` | One folder per scenario run: prompt, trace, `results.json`, screenshots |
+| `wta.sqlite3` | Sessions, scenarios and their pictures, steps, reviews, bugs, runs, site notes |
+| `runs/` | One folder per scenario run: prompt, trace, `results.json`, screenshots, `references/` (the scenario's pictures) |
 | `exports/` | Default location for exported reports |
 | `browser-profile/` | The embedded browser's own profile (cookies, cache) |
 | `usage.json`, `settings.json`, `processes.json` | Plan usage, settings, processes the app started |

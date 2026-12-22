@@ -17,6 +17,7 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QIODevice, QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
 from wta import claude_launcher, fixtures, processes, session_files, usage
+from wta.db import pictures
 from wta.db.database import Database
 from wta.db import runs
 from wta.db.models import RunOutcomeKind, StepStatus, TraceKind
@@ -164,6 +165,8 @@ class ScenarioRun(QObject):
         )
         if self.job.context.fixture_files:
             fixtures.copy_into_run(self.job.fixtures_dir, self.job.context.fixture_files, run_dir)
+        # The user's pictures go into the run folder, the only place Claude's Read tool may look (--restricted).
+        self.job.context.reference_pictures = pictures.write_into_run(self.db, self.job.scenario_id, run_dir)
         prompt = build_prompt(self.job.context)
         (run_dir / "prompt.md").write_text(self.redact(prompt), encoding="utf-8")
         self._trace_file = open(run_dir / "trace.jsonl", "w", encoding="utf-8")

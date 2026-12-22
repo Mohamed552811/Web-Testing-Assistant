@@ -27,7 +27,7 @@ from wta import icons, snackbar
 from wta.db import Database
 from wta.db import designer_content as content
 from wta.db import designer_settings, generations
-from wta.db import checklists, library
+from wta.db import checklists, library, pictures
 from wta.db import workbooks as wb
 from wta.designer import export as exporter
 from wta.designer.backlog_panel import BacklogPanel
@@ -467,10 +467,20 @@ class DesignerWorkspace(QWidget):
         if kind == SCENARIOS:
             source = f"{self.view.file_name} ({self.view.version_label})"
             items = library.add_items(self.db, [handoff.scenario_input(c.data, source) for c in cases])
+            # Each scenario carries its backlog's screenshots, so Claude sees the same screens during the run.
+            screenshots: dict[int, list] = {}
+            for item, case in zip(items, cases):
+                if case.backlog_id not in screenshots:
+                    screenshots[case.backlog_id] = handoff.backlog_pictures(self.db, case.backlog_id)
+                if screenshots[case.backlog_id]:
+                    pictures.replace_for_item(self.db, item.id, screenshots[case.backlog_id])
+            with_pictures = sum(1 for case in cases if screenshots.get(case.backlog_id))
             QMessageBox.information(self, "Add as scenarios",
-                                    f"Added {len(items)} scenario(s) to the library. In Regression Testing, use "
-                                    "\u201cAdd from library\u201d on the Scenarios tab to put them in a batch "
-                                    "for Claude Code to run.")
+                                    f"Added {len(items)} scenario(s) to the library"
+                                    + (f", {with_pictures} with the backlog's screenshots as pictures" if with_pictures
+                                       else "") +
+                                    ". In Regression Testing, use \u201cAdd from library\u201d on the Scenarios tab "
+                                    "to put them in a batch for Claude Code to run.")
             return
         source = {"workbook": self.view.file_name, "workbook_id": self.view.id, "version": self.view.version_label,
                   "scope": dialog.scope(), "tag": dialog.tag() if dialog.scope() != SELECTED else "",

@@ -37,3 +37,18 @@ def scenario_input(case: dict, source: str) -> ItemInput:
     name = f"{case.get('id', '')} {case.get('title', '')}".strip()[:NAME_LIMIT]
     scenario = ScenarioInput(name=name, steps="\n".join(steps), expected_result=str(case.get("expected_result", "")))
     return ItemInput(scenario=scenario, source=f"Test Case Designer: {source}")
+
+
+def backlog_pictures(db, backlog_id: int) -> list:
+    """The backlog's screenshots as scenario pictures (at most MAX_PICTURES), captioned with their image IDs,
+    so a scenario made from its test cases shows Claude the same screens."""
+    from wta.db import workbooks as wb
+    from wta.db.pictures import EXTENSIONS, MAX_PICTURES, PictureDraft
+
+    backlog = wb.load_backlog(db, backlog_id)
+    drafts = []
+    for image in backlog.images[:MAX_PICTURES]:
+        drafts.append(PictureDraft(f"{image.label}{EXTENSIONS.get(image.mime, '.png')}", wb.image_data(db, image.md5),
+                                   f"{image.label} (sheet \u201c{image.source_sheet}\u201d {image.anchor_cell}) from backlog "
+                                   f"{backlog.number}"))
+    return drafts

@@ -1,5 +1,6 @@
 """Report export: one report model, four formats."""
 
+import tempfile
 from pathlib import Path
 
 from wta.db import Database
@@ -22,7 +23,9 @@ def export_report(db: Database, session_id: int, path: Path, fmt: str | None = N
         raise ValueError(f"Unknown export format: {fmt!r}")
     if path.suffix.lower() != f".{fmt}":
         path = path.with_suffix(f".{fmt}")
-    return WRITERS[fmt](build_report(db, session_id, tester), path)
+    # The scenarios' attached pictures are written as PNG for the writers, and removed afterwards.
+    with tempfile.TemporaryDirectory(prefix="wta-report-pictures-") as folder:
+        return WRITERS[fmt](build_report(db, session_id, tester, Path(folder)), path)
 
 
 __all__ = ["Report", "WRITERS", "build_report", "export_report"]

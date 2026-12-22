@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from wta.db import library
+from wta.db import library, pictures
 from wta.db.models import LibraryItem, MAX_SCENARIOS_PER_BATCH, ScenarioKind
 from wta.scenario_dialogs import ScenarioDialog, SmokePageDialog
 
@@ -28,7 +28,7 @@ class LibraryDialog(QDialog):
         self.db, self.kind, self.room = db, kind, room
         self.smoke = kind == ScenarioKind.SMOKE
         noun = "smoke pages" if self.smoke else "scenarios"
-        self.setWindowTitle(f"Library — {noun}")
+        self.setWindowTitle(f"Library â€” {noun}")
         self.resize(720, 520)
         self.search = QLineEdit(placeholderText=f"Search saved {noun}")
         self.search.setClearButtonEnabled(True)
@@ -38,9 +38,9 @@ class LibraryDialog(QDialog):
         self.preview.setWordWrap(True)
         self.preview.setProperty("muted", True)
         self.preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.edit_button = QPushButton("Edit…")
+        self.edit_button = QPushButton("Editâ€¦")
         self.delete_button = QPushButton("Delete")
-        self.import_button = QPushButton("Import test cases…")
+        self.import_button = QPushButton("Import test casesâ€¦")
         self.import_button.setVisible(not self.smoke)
         self.room_label = QLabel()
         side = QVBoxLayout()
@@ -76,7 +76,7 @@ class LibraryDialog(QDialog):
         self.items.blockSignals(True)
         self.items.clear()
         for row in library.list_items(self.db, self.kind, self.search.text()):
-            text = f"{row.name} — {row.url}" if self.smoke else row.name
+            text = f"{row.name} â€” {row.url}" if self.smoke else row.name
             item = QListWidgetItem(text + (f"   ({row.source})" if row.source else ""))
             item.setData(Qt.ItemDataRole.UserRole, row)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -100,28 +100,36 @@ class LibraryDialog(QDialog):
         self.edit_button.setEnabled(current is not None)
         self.delete_button.setEnabled(current is not None)
         if current is None:
-            self.preview.setText("The library is empty. Use “Save to library” on a scenario, or import test cases."
+            self.preview.setText("The library is empty. Use â€œSave to libraryâ€ on a scenario, or import test cases."
                                  if not self.search.text() else "Nothing matches.")
         elif self.smoke:
-            self.preview.setText(f"{current.url}\n{current.page_information or ''}".strip())
+            self.preview.setText(f"{current.url}\n{current.page_information or ''}".strip() + self._pictures_line(current))
         else:
-            self.preview.setText(f"Steps:\n{current.test_steps or '—'}\nExpected result: {current.expected_result or '—'}")
+            self.preview.setText(f"Steps:\n{current.test_steps or 'â€”'}\nExpected result: {current.expected_result or 'â€”'}"
+                                 + self._pictures_line(current))
         chosen = len(self.chosen_ids())
         self.room_label.setText(f"{chosen} chosen; this batch has room for {self.room} more "
                                 f"(at most {MAX_SCENARIOS_PER_BATCH} per batch).")
         self.add_button.setEnabled(0 < chosen <= self.room)
+
+    def _pictures_line(self, item) -> str:
+        count = len(pictures.for_item(self.db, item.id))
+        return f"\nPictures: {count}" if count else ""
 
     def edit(self) -> None:
         current = self._current()
         if current is None:
             return
         data = library.item_input(current)
-        dialog = SmokePageDialog(self, data.page) if self.smoke else ScenarioDialog(self, data.scenario)
+        drafts = pictures.drafts_for_item(self.db, current.id)
+        dialog = SmokePageDialog(self, data.page, pictures=drafts) if self.smoke \
+            else ScenarioDialog(self, data.scenario, pictures=drafts)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         new = library.ItemInput(page=dialog.data(), source=current.source) if self.smoke \
             else library.ItemInput(scenario=dialog.data(), source=current.source)
         library.update_item(self.db, current.id, new)
+        pictures.replace_for_item(self.db, current.id, dialog.pictures())
         self.reload()
 
     def delete(self) -> None:
@@ -129,7 +137,7 @@ class LibraryDialog(QDialog):
         if current is None:
             return
         answer = QMessageBox.question(self, "Delete from library",
-                                      f"Delete “{current.name}” from the library? Scenarios already added stay.")
+                                      f"Delete â€œ{current.name}â€ from the library? Scenarios already added stay.")
         if answer == QMessageBox.StandardButton.Yes:
             library.delete_item(self.db, current.id)
             self.reload()

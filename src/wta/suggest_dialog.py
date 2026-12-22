@@ -130,7 +130,7 @@ class SuggestDialog(QDialog):
     def edit(self, item: QListWidgetItem | None) -> None:
         if item is None:
             return
-        dialog = ScenarioDialog(self, item.data(Qt.ItemDataRole.UserRole))
+        dialog = ScenarioDialog(self, item.data(Qt.ItemDataRole.UserRole), allow_pictures=False)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._set(item, dialog.data())
             item.setCheckState(Qt.CheckState.Checked)

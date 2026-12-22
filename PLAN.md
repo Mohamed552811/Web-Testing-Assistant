@@ -28,6 +28,7 @@ Tick a phase only after it has been reviewed and accepted.
 ### Test Case Designer (approved 2026-10-19; spec and brief in docs/test-case-designer, kept local)
 
 - [ ] 20. Launchpad with three modes, and the Test Case Designer: upload-time workbook analysis, settings and output presets, generation through `claude -p` with validation, the designer workspace, regenerate, history and exports, and hand-off to manual Smoke / Regression checklist runs. Milestones M0-M6, progress and decisions in docs/test-case-designer/PROGRESS.md; user guide in docs/test-case-designer/README.md.
+- [ ] 21. Pictures in scenarios and smoke pages (1.2.2): attach, paste, caption and order pictures when adding or editing a scenario or page; Claude reads them during the run from the run folder; they go along to and from the library, into every report format and through Test Case Design's "Add as scenarios".
 
 Parked: send bugs straight to Azure DevOps; a single Claude Code project for app runs.
 

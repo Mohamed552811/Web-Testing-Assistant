@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 
 from wta.db.database import Database
+from wta.db import pictures
 from wta.db.models import LibraryItem, Scenario, ScenarioKind, SmokePage, utcnow
 from wta.db.scenarios import ScenarioInput, SmokePageInput, _get, _next_position
 
@@ -108,6 +109,7 @@ def save_scenario(db: Database, scenario_id: int) -> tuple[LibraryItem, bool]:
         _fill(row, data)
         orm.flush()
         scenario.template_id = row.id
+        pictures.copy_scenario_to_item(orm, scenario.id, row.id)  # the item gets the scenario's pictures
     return row, created
 
 
@@ -134,5 +136,6 @@ def add_to_batch(db: Database, session_id: int, batch: int, item_ids: list[int],
                 scenario.test_data = item.test_data
             orm.add(scenario)
             orm.flush()  # the next position counts this one
+            pictures.copy_item_to_scenario(orm, item.id, scenario.id)
             added.append(scenario)
     return added

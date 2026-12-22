@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from wta.db import pictures
 from wta import housekeeping as hk
 from wta.db.database import Database
 
@@ -101,7 +102,10 @@ class HousekeepingDialog(QDialog):
 
     def _show_disk(self) -> None:
         size = hk.folder_size(self.runs_dir) if self.runs_dir.is_dir() else 0
-        self.disk.setText(f"The runs folder uses {hk.human_size(size)}.")
+        count, picture_bytes = pictures.total_size(self.db)
+        attached = (f" Pictures attached to scenarios: {count} ({hk.human_size(picture_bytes)}, kept in the database "
+                    "and in backups).") if count else ""
+        self.disk.setText(f"The runs folder uses {hk.human_size(size)}.{attached}")
 
     def _clear_found(self) -> None:
         self.found = []
