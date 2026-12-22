@@ -16,11 +16,12 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, deferred, mapped_column, relationship
 
 MAX_SCENARIOS_PER_BATCH = 5
 
@@ -207,6 +208,34 @@ class SmokePage(Base):
     expected_elements: Mapped[str] = mapped_column(Text, default="")
 
     scenario: Mapped[Scenario] = relationship(back_populates="smoke_page")
+
+
+class ScenarioPicture(Base):
+    """A picture the user attached to a scenario or smoke page, or to a library item (exactly one owner).
+
+    Claude reads it during the run (copied into the run folder's references/). The image is kept in the
+    database, so backups and restores carry it along."""
+
+    __tablename__ = "scenario_picture"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scenario_id: Mapped[int | None] = mapped_column(ForeignKey("scenario.id", ondelete="CASCADE"), index=True)
+    library_item_id: Mapped[int | None] = mapped_column(ForeignKey("library_item.id", ondelete="CASCADE"),
+                                                        index=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    file_name: Mapped[str] = mapped_column(String(255))
+    mime: Mapped[str] = mapped_column(String(50))
+    width: Mapped[int] = mapped_column(Integer, default=0)
+    height: Mapped[int] = mapped_column(Integer, default=0)
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    sha256: Mapped[str] = mapped_column(String(64))
+    caption: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[bytes] = deferred(mapped_column(LargeBinary))  # loaded only when needed
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("(scenario_id IS NULL) != (library_item_id IS NULL)", name="ck_picture_owner"),
+    )
 
 
 class Step(Base):
