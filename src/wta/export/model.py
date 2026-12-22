@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
 
-from wta.db import Database, store
+from wta.db import Database, pictures, store
 from wta.db import runs as run_store
 from wta.db.scenarios import step_lines
 from wta.db.models import ReviewDecision, ScenarioKind, Step, StepStatus
@@ -101,6 +101,22 @@ class ScenarioInfo:
 
 
 @dataclass
+class ReportPicture:
+    """A picture the user attached to a scenario or smoke page (written as PNG for the export)."""
+
+    kind: str
+    batch: int
+    title: str
+    file_name: str
+    caption: str
+    path: Path
+
+    @property
+    def label(self) -> str:
+        return f"{self.kind} {self.batch}: {self.title}"
+
+
+@dataclass
 class Report:
     session_name: str
     target_url: str
@@ -112,6 +128,7 @@ class Report:
     rows: list[StepRow]
     bugs: list[BugRow]
     scenarios: list[ScenarioInfo] = field(default_factory=list)  # scenarios only, not smoke pages
+    pictures: list[ReportPicture] = field(default_factory=list)  # attached by the user, scenarios and pages
     counts: dict[str, Counter] = field(default_factory=dict)  # kind label -> final_key -> n
     application: str = ""
     test_scope: list[str] = field(default_factory=list)
@@ -164,15 +181,22 @@ def _redact_rows(items: list, replacements: list[tuple[str, str]]) -> None:
                 setattr(item, f.name, [clean(v) for v in value])
 
 
-def build_report(db: Database, session_id: int, tester: str = "") -> Report:
+def build_report(db: Database, session_id: int, tester: str = "", pictures_dir: Path | None = None) -> Report:
+    """`pictures_dir`: where the scenarios' attached pictures are written as PNG for the export (None: left out)."""
     session = store.load_session(db, session_id)
     rows: list[StepRow] = []
     scenarios: list[ScenarioInfo] = []
+    report_pictures: list[ReportPicture] = []
     bugs: list[BugRow] = []
     counts: dict[str, Counter] = {}
     ordered = sorted(session.scenarios, key=lambda s: (s.kind != ScenarioKind.SCENARIO, s.batch_number, s.position))
     for scenario in ordered:
         kind = KIND_LABELS[scenario.kind]
+        if pictures_dir is not None:
+            title = scenario.smoke_page.page_name if scenario.smoke_page else scenario.name
+            stem = f"{scenario.kind.value}-{scenario.batch_number}-{scenario.position}"
+            report_pictures += [ReportPicture(kind, scenario.batch_number, title, name, caption, path)
+                                for path, name, caption in pictures.write_for_report(db, scenario.id, pictures_dir, stem)]
         if scenario.kind == ScenarioKind.SCENARIO:
             scenarios.append(ScenarioInfo(kind, scenario.batch_number, scenario.name, step_lines(scenario.test_steps),
                                           scenario.expected_result or "", scenario.test_data or "",
@@ -225,6 +249,7 @@ def build_report(db: Database, session_id: int, tester: str = "") -> Report:
         exported_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
         rows=rows,
         scenarios=scenarios,
+        pictures=report_pictures,
         bugs=bugs,
         counts=counts,
         run_count=len(runs),

@@ -103,6 +103,15 @@ def write_docx(report: Report, path: Path) -> Path:
             for shot in step.screenshots:
                 doc.add_picture(str(shot), width=picture_width)
 
+    if report.pictures:
+        doc.add_heading("Scenario pictures", level=1)
+        doc.add_paragraph("Pictures the user attached to scenarios and smoke pages; Claude looked at them during the run.")
+        for picture in report.pictures:
+            doc.add_heading(picture.label, level=3)
+            if picture.caption:
+                doc.add_paragraph(picture.caption)
+            doc.add_picture(str(picture.path), width=picture_width)
+
     path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(path))
     return path

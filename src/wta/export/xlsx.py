@@ -31,6 +31,10 @@ BUG_COLUMNS = (
 )
 
 
+# The pictures the user attached to scenarios and smoke pages.
+PICTURE_COLUMNS = (("Type", 11), ("Batch", 7), ("Scenario / page", 30), ("File", 24), ("Caption", 40), ("Picture", 46))
+
+
 def png_size(path: Path) -> tuple[int, int] | None:
     """Width and height from a PNG header, or None if the file is not a PNG."""
     with open(path, "rb") as f:
@@ -169,6 +173,18 @@ def write_xlsx(report: Report, path: Path) -> Path:
             height = _embed(bugs, bug.screenshots[0], f"{shot_col}{r}")
             if height:
                 bugs.row_dimensions[r].height = max(height, 30)
+
+    if report.pictures:
+        sheet = wb.create_sheet("Pictures")
+        _header(sheet, PICTURE_COLUMNS)
+        shot_col = get_column_letter(len(PICTURE_COLUMNS))
+        for r, picture in enumerate(report.pictures, start=2):
+            for c, value in enumerate((picture.kind, picture.batch, picture.title, picture.file_name, picture.caption, ""),
+                                      start=1):
+                sheet.cell(row=r, column=c, value=value).alignment = WRAP
+            height = _embed(sheet, picture.path, f"{shot_col}{r}")
+            if height:
+                sheet.row_dimensions[r].height = max(height, 30)
 
     path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(path)

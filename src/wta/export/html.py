@@ -90,6 +90,14 @@ def report_html(report: Report, image_width: int = 360) -> str:
         for step in others:
             out.append(f"<h3>{escape(step.scenario)}, step {step.order}: {escape(step.final_status)}</h3>")
             out += [f'<p><img src="{image_name(s)}" width="{image_width}"></p>' for s in step.screenshots]
+    if report.pictures:
+        out.append("<h2>Scenario pictures</h2>")
+        out.append("<p>Pictures the user attached to scenarios and smoke pages; Claude looked at them during the run.</p>")
+        for picture in report.pictures:
+            out.append(f"<h3>{escape(picture.label)}</h3>")
+            if picture.caption:
+                out.append(f"<p>{_text(picture.caption)}</p>")
+            out.append(f'<p><img src="{image_name(picture.path)}" width="{image_width}"></p>')
     out.append("</body></html>")
     return "\n".join(out)
 
@@ -102,7 +110,8 @@ def other_screenshot_rows(report: Report):
 
 def all_screenshots(report: Report) -> list[Path]:
     seen: list[Path] = []
-    for path in [p for s in report.rows for p in s.screenshots] + [p for b in report.bugs for p in b.screenshots]:
+    for path in ([p for s in report.rows for p in s.screenshots] + [p for b in report.bugs for p in b.screenshots]
+                 + [p.path for p in report.pictures]):
         if path not in seen:
             seen.append(path)
     return seen

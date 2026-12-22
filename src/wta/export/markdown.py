@@ -212,6 +212,14 @@ def write_markdown(report: Report, path: Path) -> Path:
                   for bug_id, bug, name in bug_files]
     else:
         lines.append("No bugs found.")
+    if report.pictures:
+        lines += ["", "## Scenario Pictures", "",
+                  "Pictures the user attached to scenarios and smoke pages; Claude looked at them during the run.", ""]
+        for number, picture in enumerate(report.pictures, start=1):
+            name = attachments.add(picture.path, f"picture-{number:02d}", f"{picture.label}" +
+                                   (f" - {picture.caption}" if picture.caption else ""))
+            lines += [f"**{picture.label}**" + (f": {picture.caption}" if picture.caption else ""), "",
+                      f"![{picture.file_name}]({name})", ""]
     lines += ["", "## Recommendations", "", "## Attachments"]
     lines += [f"- {name} - {caption}" for name, caption in attachments.captions.items()]
     lines.append("")
