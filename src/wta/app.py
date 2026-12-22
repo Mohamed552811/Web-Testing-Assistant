@@ -4,6 +4,7 @@ import sys
 import threading
 from datetime import datetime
 from pathlib import Path
+from xml.etree import ElementTree
 
 from PySide6.QtCore import QObject, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QKeySequence
@@ -12,20 +13,35 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
+    QGridLayout,
+    QHBoxLayout,
     QMainWindow,
     QMessageBox,
     QSizePolicy,
     QSplitter,
+    QMenu,
     QStackedWidget,
     QTabWidget,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from wta import __version__
-from wta import accessibility, cdp, compare, cost, fixtures, housekeeping, icons, test_data, theme
+from wta import accessibility, cdp, compare, cost, fixtures, housekeeping, icons, notify, snackbar, test_data, theme
 from wta import settings as app_settings
+from wta import launchpad as modes
+from wta.db import designer_settings
+from wta.db import workbooks as workbook_store
+from wta.designer.settings_dialog import DesignerSettingsDialog
+from wta.designer.layout import LOW_CONFIDENCE
+from wta.designer.mapping_dialog import MappingDialog
+from wta.designer.setup_page import DesignerSetupPage, WorkbookEntry
+from wta.designer.workspace import DesignerWorkspace
+from wta.designer.summary import summary_html
+from wta.checklist_tab import ChecklistTab
+from wta.db import checklists
 from wta.welcome import AboutDialog, WelcomePage
 from wta.housekeeping_dialog import HousekeepingDialog
 from wta.search_dialog import SearchDialog
@@ -39,6 +55,7 @@ from wta.highlight import Highlighter, highlight_path
 from wta.page_monitor import PageMonitor
 from wta.processes import ProcessRegistry
 from wta.scroll import scrollable
+from wta.split_layout import BROWSER, ExpandButton, SplitLayout, layout_buttons
 from wta.results import ConfirmationRequest
 from wta.db import Database, store
 from wta.db import runs as run_store
@@ -139,6 +156,11 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.run_panel, "Live run")
         self.runs_tab = RunsTab(db, self)
         self.tabs.addTab(self.runs_tab, "Runs")
+        # Manual checklist runs handed over from Test Case Design (spec 8.6), per mode.
+        self.checklist_tab = ChecklistTab(db, self.app_dir / "checklists", self)
+        self.checklist_tab.export_dir = self.app_dir / "exports"
+        self.checklist_tab.status_message.connect(lambda text: self.statusBar().showMessage(text, 10000))
+        self.tabs.addTab(self.checklist_tab, "Checklists")
         for tab in self.review_tabs:
             tab.site_note_saved.connect(self.runs_tab.notes_panel.refresh)
         self.tabs.currentChanged.connect(self._size_tabs_by_current)
@@ -158,39 +180,92 @@ class MainWindow(QMainWindow):
         # minimum (a scrollbar appears) and the browser can take most of the window.
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.left)
-        splitter.addWidget(scrollable(self.tabs))
-        splitter.setCollapsible(1, False)  # dragging far right stops at the scroll area's minimum, not a hidden panel
-        splitter.setSizes([850, 750])
+        # The layout buttons sit over the right end of the tab bar, outside the scroll area, so they stay
+        # visible when the tabs are narrower than they want and scroll sideways.
+        work_side = QWidget()
+        work_grid = QGridLayout(work_side)
+        work_grid.setContentsMargins(0, 0, 0, 0)
+        self.work_scroll = scrollable(self.tabs)
+        work_grid.addWidget(self.work_scroll, 0, 0)
+        splitter.addWidget(work_side)
         self.splitter = splitter
+        # Resize by dragging; swap, stack or expand either side. Never remembered: each start shows half each.
+        self.split_layout = SplitLayout(splitter, self.left, work_side, self)
+        self.browser.add_toolbar_widget(ExpandButton(self.split_layout, BROWSER))
+        corner = QWidget()
+        corner_row = QHBoxLayout(corner)
+        corner_row.setContentsMargins(0, 2, 6, 0)
+        corner_row.setSpacing(0)
+        for button in layout_buttons(self.split_layout):
+            corner_row.addWidget(button)
+        work_grid.addWidget(corner, 0, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
+        self.layout_buttons = corner
+
+        # Pages: the Launchpad first, then the mode's workspace (Smoke and Regression share the splitter).
+        self.mode: str | None = None
+        self.launchpad = modes.Launchpad(self)
+        self.launchpad.mode_chosen.connect(self.set_mode)
+        self.launchpad.continue_requested.connect(self.continue_last_mode)
+        self.designer_setup = DesignerSetupPage(self)
+        self.designer_setup.upload_requested.connect(self.upload_workbook)
+        self.designer_setup.workspace_requested.connect(self.open_designer_workspace)
+        self.designer_setup.workbook_selected.connect(self._show_workbook_summary)
+        self.designer_setup.mapping_requested.connect(self.edit_workbook_mapping)
+        self.designer_setup.settings_requested.connect(self.edit_designer_settings)
+        self.designer_workspace = DesignerWorkspace(db, self.app_dir / "designer-runs", self.app_dir / USAGE_FILE, self)
+        self.designer_workspace.generation_blocker = lambda: (
+            "" if self.top_bar.signed_in else "Claude Code must be installed and signed in (Help, Check setup).")
+        self.designer_workspace.remember = self._remember
+        self.designer_workspace.recall = lambda key: self._ui_state().value(key)
+        self.designer_workspace.export_dir = self.app_dir / "exports"
+        self.designer_workspace.tester_name = lambda: self.settings.tester_name
+        self.designer_workspace.status_message.connect(lambda text: self.statusBar().showMessage(text, 15000))
+        self.designer_workspace.checklist_created.connect(self.open_checklist_run)
+        self.designer_workspace.generation_finished.connect(
+            lambda heading, message, warning: self.notifier.notify(heading, message, warning))
+        self.designer_workspace.change_workbook_requested.connect(
+            lambda: self.pages.setCurrentWidget(self.designer_setup))
+        self.designer_workspace.settings_requested.connect(self.edit_designer_settings)
+        self.pages = QStackedWidget()
+        for page in (self.launchpad, self.designer_setup, self.designer_workspace, splitter):
+            self.pages.addWidget(page)
+        # Like the tabs: only the shown page sets the minimum size, so a wide workspace does not stop the window
+        # (and the Launchpad's cards) from getting narrow.
+        self.pages.currentChanged.connect(lambda _index: self._size_by_current(self.pages))
+        self._size_by_current(self.pages)
 
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self.top_bar)
-        layout.addWidget(splitter, 1)
+        layout.addWidget(self.pages, 1)
         self.setCentralWidget(central)
 
         self._build_menu()
+        self._build_mode_bar()
         self._build_toolbar()
         self._apply_button_icons()
         self._update_title()
         self._update_run_state()
         self._restore_ui_state()
+        self._sign_in_known = False
+        self.top_bar.sign_in_changed.connect(self._update_mode_badges)
+        self.show_launchpad()
         if cdp_port is not None:
             QTimer.singleShot(1000, self._check_cdp)
         if check_sign_in:
             self.top_bar.check_sign_in()
 
     def _build_menu(self) -> None:
-        menu = self.menuBar().addMenu("&Session")
-
+        """Session and browser actions are only used in Smoke and Regression, so they are on that mode's toolbar
+        (shown only there), not in the menu bar. App settings are in Tools; Quit is in the Mode menu."""
         self.new_action = QAction("&New session…", self, shortcut=QKeySequence.StandardKey.New)
         self.open_action = QAction("&Open session…", self, shortcut=QKeySequence.StandardKey.Open)
         self.details_action = QAction("Session &details…", self, enabled=False)
         self.export_action = QAction("&Export report…", self, enabled=False, shortcut=QKeySequence("Ctrl+E"))
         self.settings_action = QAction("Se&ttings…", self, shortcut=QKeySequence("Ctrl+,"))
-        quit_action = QAction("&Quit", self, shortcut=QKeySequence.StandardKey.Quit)
+        self.quit_action = QAction("&Quit", self, shortcut=QKeySequence.StandardKey.Quit)
 
         self.new_action.triggered.connect(self.new_session)
         self.open_action.triggered.connect(self.open_session)
@@ -198,22 +273,13 @@ class MainWindow(QMainWindow):
         # lambda: triggered(bool) would otherwise pass `checked` as the path.
         self.export_action.triggered.connect(lambda: self.export_report())
         self.settings_action.triggered.connect(self.edit_settings)
-        quit_action.triggered.connect(self.close)
+        self.quit_action.triggered.connect(self.close)
+        self.addAction(self.quit_action)  # Ctrl+Q works in every mode
 
-        menu.addActions([self.new_action, self.open_action, self.details_action])
-        menu.addSeparator()
-        menu.addAction(self.export_action)
-        menu.addAction(self.settings_action)
-        menu.addSeparator()
-        menu.addAction(quit_action)
-
-        browser_menu = self.menuBar().addMenu("&Browser")
         self.connection_action = QAction("&Claude connection…", self, enabled=self.cdp_port is not None)
         self.connection_action.triggered.connect(self.show_connection)
-        browser_menu.addAction(self.connection_action)
         self.close_all_action = QAction("Close &all browsers", self)
         self.close_all_action.triggered.connect(self.close_all_browsers)
-        browser_menu.addAction(self.close_all_action)
 
         self.run_action = QAction("&Run batch", self, shortcut=QKeySequence("F5"))
         self.run_action.setToolTip("Run the batch on the Scenarios or Smoke test tab (F5)")
@@ -231,6 +297,8 @@ class MainWindow(QMainWindow):
         self.housekeeping_action = QAction("&Clean up and back up…", self)
         self.housekeeping_action.triggered.connect(self.show_housekeeping)
         tools_menu.addAction(self.housekeeping_action)
+        tools_menu.addSeparator()
+        tools_menu.addAction(self.settings_action)
 
         help_menu = self.menuBar().addMenu("&Help")
         setup_action = QAction("Check &setup…", self)
@@ -250,17 +318,237 @@ class MainWindow(QMainWindow):
         for action, name in ((self.new_action, "file-plus"), (self.open_action, "folder-open"),
                              (self.run_action, "play"), (self.stop_action, "square"),
                              (self.export_action, "download"), (self.settings_action, "settings"),
+                             (self.details_action, "pencil"), (self.connection_action, "globe"),
                              (self.close_all_action, "circle-x")):
             icons.set_icon(action, name, "accent" if action is self.run_action else None)
-        toolbar.addActions([self.new_action, self.open_action])
+        # Short toolbar labels so every action fits next to the mode switcher (menus and tooltips keep the full names).
+        for action, short in ((self.details_action, "Details"), (self.export_action, "Export"),
+                              (self.connection_action, "Connection"), (self.close_all_action, "Close browsers")):
+            action.setIconText(short)
+            action.setToolTip(action.text().replace("&", "").rstrip("…"))
+        toolbar.addActions([self.new_action, self.open_action, self.details_action])
         toolbar.addSeparator()
         toolbar.addActions([self.run_action, self.stop_action])
         toolbar.addSeparator()
         toolbar.addActions([self.export_action, self.settings_action])
         toolbar.addSeparator()
-        toolbar.addAction(self.close_all_action)
+        toolbar.addActions([self.connection_action, self.close_all_action])
         self.addToolBar(toolbar)
         self.toolbar = toolbar
+
+    # --- modes and the Launchpad ---------------------------------------------------
+
+    def _build_mode_bar(self) -> None:
+        """The mode switcher: current mode with a dropdown of the others, plus Back to Launchpad.
+        The same menu is in the menu bar (Alt+M) for the keyboard."""
+        menu = QMenu("&Mode", self)
+        self.mode_actions: dict[str, QAction] = {}
+        for mode, label in modes.MODES.items():
+            action = QAction(label, self, checkable=True)
+            action.triggered.connect(lambda _checked=False, m=mode: self.set_mode(m))
+            icons.set_icon(action, modes.MODE_ICONS[mode])
+            menu.addAction(action)
+            self.mode_actions[mode] = action
+        menu.addSeparator()
+        self.launchpad_action = QAction("&Back to Launchpad", self, shortcut=QKeySequence("Ctrl+L"))
+        self.launchpad_action.triggered.connect(self.show_launchpad)
+        icons.set_icon(self.launchpad_action, "arrow-left")
+        menu.addAction(self.launchpad_action)
+        menu.addSeparator()
+        menu.addAction(self.quit_action)
+        self.menuBar().insertMenu(self.menuBar().actions()[0], menu)
+        self.mode_menu = menu
+
+        self.mode_button = QToolButton(self)
+        self.mode_button.setProperty("modeSwitcher", True)
+        self.mode_button.setMenu(menu)
+        self.mode_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.mode_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.mode_button.setToolTip("Switch mode")
+        self.mode_button.setAccessibleName("Mode")
+        back = QToolButton(self)
+        back.setDefaultAction(self.launchpad_action)
+        back.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        back.setText("Launchpad")
+        bar = QToolBar("Mode", self)
+        bar.setObjectName("mode-toolbar")
+        bar.setMovable(False)
+        bar.setIconSize(QSize(18, 18))
+        bar.addWidget(back)
+        bar.addWidget(self.mode_button)
+        self.addToolBar(bar)
+        self.mode_bar = bar
+
+    def show_launchpad(self) -> None:
+        self.pages.setCurrentWidget(self.launchpad)
+        self.mode_bar.hide()
+        self.toolbar.hide()
+        self.launchpad.set_last_mode(self.last_mode())
+        self._update_mode_badges()
+        self.launchpad.cards[modes.DESIGN].setFocus()
+
+    def _remember(self, key: str, value) -> None:
+        state = self._ui_state()
+        state.setValue(key, value)
+        state.sync()
+
+    def last_mode(self) -> str | None:
+        mode = self._ui_state().value("mode")
+        return mode if mode in modes.MODES else None
+
+    def set_mode(self, mode: str) -> None:
+        """Enter a mode. Smoke and Regression open their tab (with the session picker until a session is
+        open); Test Case Design opens its setup step."""
+        if mode not in modes.MODES:
+            return
+        self.mode = mode
+        state = self._ui_state()
+        state.setValue("mode", mode)
+        state.sync()
+        for key, action in self.mode_actions.items():
+            action.setChecked(key == mode)
+        self.mode_button.setText(modes.MODES[mode])
+        icons.set_icon(self.mode_button, modes.MODE_ICONS[mode], "accent")
+        self.mode_bar.show()
+        testing = mode in (modes.REGRESSION, modes.SMOKE)
+        self.toolbar.setVisible(testing)
+        if testing:
+            self.pages.setCurrentWidget(self.splitter)
+            self.checklist_tab.set_mode(checklists.SMOKE if mode == modes.SMOKE else checklists.REGRESSION)
+            self.checklist_tab.refresh()
+            # Regression works with the normal scenarios, Smoke with the smoke test; each mode shows only its own.
+            self.tabs.setTabVisible(self.tabs.indexOf(self.scenario_tab), mode == modes.REGRESSION)
+            self.tabs.setTabVisible(self.tabs.indexOf(self.smoke_tab), mode == modes.SMOKE)
+            self.tabs.setCurrentWidget(self.mode_tab())
+        else:
+            self._refresh_workbooks()
+            self.pages.setCurrentWidget(self.designer_setup)
+
+    def open_checklist_run(self, mode: str, run_id: int) -> None:
+        """From Test Case Design: show a new checklist run in its mode's Checklists tab."""
+        self.set_mode(modes.SMOKE if mode == checklists.SMOKE else modes.REGRESSION)
+        self.checklist_tab.refresh(run_id)
+        self.tabs.setCurrentWidget(self.checklist_tab)
+
+    def continue_last_mode(self) -> None:
+        """Launchpad "Continue where you left off": the last mode, and its last session for Smoke/Regression."""
+        mode = self.last_mode()
+        if mode is None:
+            return
+        self.set_mode(mode)
+        if mode != modes.DESIGN and self.current_session is None:
+            self.reopen_last_session()
+
+    def _update_mode_badges(self, _ready: bool | None = None) -> None:
+        """Test Case Design needs Claude Code signed in (it generates with `claude -p`, no API key)."""
+        if _ready is not None:
+            self._sign_in_known = True
+        card = self.launchpad.cards[modes.DESIGN]
+        if not self._sign_in_known:
+            card.set_badge("Checking setup…", "info")
+        elif self.top_bar.signed_in:
+            card.set_badge("Ready", "ok")
+        else:
+            card.set_badge("Setup required", "warn")
+        # Smoke and Regression: open manual checklist runs (spec: "the number of open runs", when easy to get).
+        for mode, kind in ((modes.SMOKE, checklists.SMOKE), (modes.REGRESSION, checklists.REGRESSION)):
+            count = checklists.open_count(self.db, kind)
+            self.launchpad.cards[mode].set_badge(f"{count} open checklist run{'s' if count != 1 else ''}"
+                                                 if count else "", "info")
+        card.setToolTip("" if self.top_bar.signed_in
+                        else "Claude Code must be installed and signed in (Help, Check setup).")
+
+    # --- Test Case Design: workbooks ----------------------------------------------------
+
+    def _refresh_workbooks(self, select_id: int | None = None) -> None:
+        if select_id is None:
+            last = self._ui_state().value("last_workbook_id")
+            select_id = int(last) if last is not None and str(last).isdigit() else None
+        entries = [WorkbookEntry(w.id, w.file_name,
+                                 f"{w.version_label} · uploaded {local_time(w.uploaded_at)} · "
+                                 f"{w.sheet_count} sheet(s) · {w.backlog_count} backlog(s)")
+                   for w in workbook_store.list_workbooks(self.db)]
+        self.designer_setup.set_workbooks(entries, select_id)
+
+    def _show_workbook_summary(self, workbook_id: int) -> None:
+        try:
+            self.designer_setup.set_summary(summary_html(workbook_store.load_workbook(self.db, workbook_id)))
+        except LookupError as exc:
+            self.designer_setup.set_summary(f"<p>{exc}</p>")
+            return
+        state = self._ui_state()
+        state.setValue("last_workbook_id", workbook_id)
+        state.sync()
+
+    def upload_workbook(self, path: Path) -> None:
+        """Analyze an uploaded workbook (spec 3.7), offer earlier hand-set mappings, then show the summary."""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            result = workbook_store.import_workbook(self.db, path)
+        except (OSError, ValueError, KeyError, ElementTree.ParseError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Upload workbook", f"Could not read {path.name}:\n{exc}")
+            return
+        QApplication.restoreOverrideCursor()
+        if result.already_uploaded:
+            self.statusBar().showMessage(f"{path.name} was uploaded before; showing that workbook.", 8000)
+        view = workbook_store.load_workbook(self.db, result.workbook_id)
+        if result.reusable_mappings:
+            names = ", ".join(f"“{name}”" for name in result.reusable_mappings)
+            answer = QMessageBox.question(
+                self, "Reuse mapping",
+                f"This looks like a new version of an earlier workbook. Reuse the mapping you set by hand for {names}?")
+            if answer == QMessageBox.StandardButton.Yes:
+                for sheet in view.sheets:
+                    if sheet.name in result.reusable_mappings:
+                        workbook_store.apply_mapping(self.db, sheet.id, result.reusable_mappings[sheet.name])
+                view = workbook_store.load_workbook(self.db, result.workbook_id)
+        self._refresh_workbooks(result.workbook_id)
+        if not result.already_uploaded:
+            snackbar.show(self, f"{view.file_name} uploaded ({view.version_label}, {view.backlog_count} backlog(s)).")
+        doubtful = [s for s in view.sheets if not s.manual and s.confidence < LOW_CONFIDENCE]
+        if doubtful and not result.already_uploaded:
+            names = ", ".join(f"“{s.name}”" for s in doubtful)
+            answer = QMessageBox.question(
+                self, "Check the mapping",
+                f"The backlogs on {names} were detected with low confidence. Check the mapping now?")
+            if answer == QMessageBox.StandardButton.Yes:
+                self.edit_workbook_mapping(result.workbook_id, doubtful[0].id)
+
+    def edit_workbook_mapping(self, workbook_id: int, sheet_id: int | None = None) -> None:
+        view = workbook_store.load_workbook(self.db, workbook_id)
+        if not view.sheets:
+            return
+        dialog = MappingDialog(view.sheets, sheet_id, self, view.product_context)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        workbook_store.set_product_context(self.db, workbook_id, dialog.product_context())
+        sheet = workbook_store.apply_mapping(self.db, dialog.selected_sheet_id(), dialog.result_mapping())
+        self._refresh_workbooks(workbook_id)
+        self.statusBar().showMessage(f"Sheet “{sheet.name}”: {len(sheet.backlogs)} backlog(s) with the new mapping.", 8000)
+        snackbar.show(self, f"Mapping and product context saved ({len(sheet.backlogs)} backlog(s) on “{sheet.name}”).")
+
+    def edit_designer_settings(self) -> None:
+        dialog = DesignerSettingsDialog(designer_settings.load(self.db), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            designer_settings.save(self.db, dialog.settings())
+        except ValueError as exc:
+            QMessageBox.warning(self, "Test Case Design settings", str(exc))
+            return
+        self.statusBar().showMessage("Test Case Design settings saved.", 5000)
+        snackbar.show(self, "Test Case Design settings saved.")
+
+    def open_designer_workspace(self, workbook_id: int) -> None:
+        try:
+            view = workbook_store.load_workbook(self.db, workbook_id)
+        except LookupError as exc:
+            QMessageBox.warning(self, "Open workspace", str(exc))
+            self._refresh_workbooks()
+            return
+        self.designer_workspace.set_workbook(workbook_id, f"{view.file_name} ({view.version_label})")
+        self.pages.setCurrentWidget(self.designer_workspace)
 
     def _apply_button_icons(self) -> None:
         """Icons on the buttons inside the tabs and panels (re-tinted with the theme)."""
@@ -294,19 +582,26 @@ class MainWindow(QMainWindow):
     def _size_tabs_by_current(self, _index: int = -1) -> None:
         """Size the tab area by the shown tab only (hidden pages get Ignored), so the tall Runs
         tab does not make Scenarios scroll as a whole; each section's list scrolls on its own."""
-        current = self.tabs.currentWidget()
-        for i in range(self.tabs.count()):
-            page = self.tabs.widget(i)
+        self._size_by_current(self.tabs)
+
+    @staticmethod
+    def _size_by_current(stack) -> None:
+        """Hidden pages of a tab or stacked widget get the Ignored size policy, so they count as 0."""
+        current = stack.currentWidget()
+        for i in range(stack.count()):
+            page = stack.widget(i)
             policy = QSizePolicy.Policy.Preferred if page is current else QSizePolicy.Policy.Ignored
             page.setSizePolicy(policy, policy)
-        self.tabs.updateGeometry()
+        stack.updateGeometry()
+
+    def mode_tab(self) -> ScenarioTab:
+        """The review tab of the current mode: Smoke test in Smoke, Scenarios in Regression."""
+        return self.smoke_tab if self.mode == modes.SMOKE else self.scenario_tab
 
     def run_current_tab(self) -> None:
-        """Toolbar Run: the batch on the Scenarios or Smoke test tab, whichever is showing (Scenarios otherwise)."""
-        tab = self.tabs.currentWidget()
-        if tab not in self.review_tabs:
-            tab = self.scenario_tab
-            self.tabs.setCurrentWidget(tab)
+        """Toolbar Run: the batch of the current mode's tab (Scenarios in Regression, Smoke test in Smoke)."""
+        tab = self.mode_tab()
+        self.tabs.setCurrentWidget(tab)
         if tab.run_button.isEnabled():
             tab.run_button.click()
 
@@ -325,8 +620,6 @@ class MainWindow(QMainWindow):
         state = self._ui_state()
         if state.value("geometry") is not None:
             self.restoreGeometry(state.value("geometry"))
-        if state.value("splitter") is not None:
-            self.splitter.restoreState(state.value("splitter"))
         tab = state.value("tab")
         if tab is not None and 0 <= int(tab) < self.tabs.count():
             self.tabs.setCurrentIndex(int(tab))
@@ -334,7 +627,6 @@ class MainWindow(QMainWindow):
     def _save_ui_state(self) -> None:
         state = self._ui_state()
         state.setValue("geometry", self.saveGeometry())
-        state.setValue("splitter", self.splitter.saveState())
         state.setValue("tab", self.tabs.currentIndex())
         if self.current_session is not None:
             state.setValue("last_session_id", self.current_session.id)
@@ -351,7 +643,8 @@ class MainWindow(QMainWindow):
             return False
         tab = self.tabs.currentIndex()
         self.show_session(session)
-        self.tabs.setCurrentIndex(tab)
+        if self.tabs.isTabVisible(tab):
+            self.tabs.setCurrentIndex(tab)
         return True
 
     def edit_settings(self) -> None:
@@ -364,6 +657,7 @@ class MainWindow(QMainWindow):
         if theme_changed and QApplication.instance() is not None:
             theme.apply(QApplication.instance(), self.settings.theme)
         self.statusBar().showMessage("Settings saved.", 5000)
+        snackbar.show(self, "Settings saved.")
 
     def export_report(self, path: Path | None = None) -> Path | None:
         """Export the open session's report in the default format (Settings) or the one chosen."""
@@ -448,6 +742,7 @@ class MainWindow(QMainWindow):
             return
         session = store.create_session(self.db, dialog.details(), browser_version=f"Chromium {qWebEngineChromiumVersion()}")
         self.show_session(session)
+        snackbar.show(self, f"Session “{session.name}” created.")
 
     def open_session(self) -> None:
         dialog = OpenSessionDialog(store.list_sessions(self.db), self)
@@ -467,8 +762,11 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self.show_session(store.update_session(self.db, self.current_session.id, dialog.details()))
+        snackbar.show(self, "Session details saved.")
 
     def show_session(self, session: TestSession) -> None:
+        if self.mode not in (modes.REGRESSION, modes.SMOKE):  # sessions live in the testing modes
+            self.set_mode(modes.REGRESSION)
         self.current_session = session
         self._update_title()
         site = site_notes.site_for_url(session.target_url)
@@ -646,7 +944,11 @@ class MainWindow(QMainWindow):
             self.open_session_by_id(hit.session_id)
         if hit.scenario_id is None:
             return
-        tab = self.smoke_tab if sc.scenario_kind(self.db, hit.scenario_id) == ScenarioKind.SMOKE else self.scenario_tab
+        smoke = sc.scenario_kind(self.db, hit.scenario_id) == ScenarioKind.SMOKE
+        wanted = modes.SMOKE if smoke else modes.REGRESSION
+        if self.mode != wanted:
+            self.set_mode(wanted)  # each mode shows only its own review tab
+        tab = self.mode_tab()
         self.tabs.setCurrentWidget(tab)
         tab.show_scenario(hit.scenario_id, hit.step_id)
 
@@ -734,6 +1036,8 @@ class MainWindow(QMainWindow):
             "cleared the embedded browser",
         ]
         self.statusBar().showMessage("Close all browsers: " + ", ".join(parts) + ".")
+        snackbar.show(self, f"Browsers closed ({len(tracked)} process(es) the app started)." if tracked
+                      else "Browsers closed.", snackbar.INFO)
 
     def _print_requested(self, page) -> None:
         """During a run, save what the page would print as print-N.pdf in the run folder, for Claude to read."""
@@ -905,6 +1209,8 @@ def main(argv: list[str] | None = None) -> int:
         return self_check.run(report, check_app)
     cdp_port = cdp.find_free_port()
     _set_windows_app_id()  # before any window: the taskbar then shows our logo, not Python's
+    # Our name and logo on Windows notifications (not "Python"), kept in the notification center.
+    notify.register_app_identity(APP_USER_MODEL_ID, APP_TITLE, icons.ASSETS / "logo.png")
     app = QApplication(argv + cdp.enable(cdp_port))  # must happen before QApplication
     app.setApplicationName(APP_TITLE)
     app.setWindowIcon(icons.logo_icon())
@@ -921,8 +1227,7 @@ def main(argv: list[str] | None = None) -> int:
     guard = NavigationGuard(app)
     profile.setUrlRequestInterceptor(guard)
     window = MainWindow(db, profile, cdp_port, guard=guard)
-    window.show()
-    window.reopen_last_session()
+    window.show()  # opens on the Launchpad; "Continue where you left off" reopens the last session
     try:
         return app.exec()
     finally:
