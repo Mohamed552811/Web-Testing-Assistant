@@ -1,5 +1,6 @@
 """Dialogs for entering a scenario and a step."""
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -10,13 +11,16 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from wta.db.models import StepStatus
 from wta import test_data
+from wta.db.pictures import PictureDraft
 from wta.db.scenarios import ScenarioInput, SmokePageInput, StepInput
+from wta.pictures_box import PicturesBox
 from wta.step_table import STATUS_LABELS
 
 
@@ -24,6 +28,41 @@ def _text_box(placeholder: str = "", height: int = 70) -> QPlainTextEdit:
     box = QPlainTextEdit(placeholderText=placeholder)
     box.setFixedHeight(height)
     return box
+
+
+class _FormArea(QScrollArea):
+    """The dialog's fields; they scroll vertically on short screens (the Pictures section makes the dialog tall)
+    and are never narrower than the fields need, so there is no horizontal scrolling."""
+
+    SCREEN_SHARE = 0.75  # the fields take at most this share of the screen's height; more scrolls
+
+    def _content(self, hint) -> tuple[int, int]:
+        widget = self.widget()
+        size = hint(widget) if widget is not None else None
+        screen = self.screen()
+        tallest = int(screen.availableGeometry().height() * self.SCREEN_SHARE) if screen is not None else 560
+        bar = self.verticalScrollBar().sizeHint().width()
+        return (size.width() + bar + 4, min(size.height() + 4, tallest)) if size else (0, 0)
+
+    def minimumSizeHint(self):  # noqa: N802 (Qt name)
+        from PySide6.QtCore import QSize
+        width, _height = self._content(lambda w: w.minimumSizeHint())
+        return QSize(width, 200)
+
+    def sizeHint(self):  # noqa: N802
+        from PySide6.QtCore import QSize
+        return QSize(*self._content(lambda w: w.sizeHint()))
+
+
+def _scrollable(form: QFormLayout) -> QScrollArea:
+    body = QWidget()
+    body.setLayout(form)
+    area = _FormArea()
+    area.setWidget(body)
+    area.setWidgetResizable(True)
+    area.setFrameShape(QScrollArea.Shape.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    return area
 
 
 def _buttons(dialog: QDialog) -> QDialogButtonBox:
@@ -53,10 +92,10 @@ class _RunAs:
 
 class ScenarioDialog(_RunAs, QDialog):
     def __init__(self, parent: QWidget | None = None, data: ScenarioInput | None = None,
-                 accounts: list | None = None, account_id: int | None = None) -> None:
+                 accounts: list | None = None, account_id: int | None = None,
+                 pictures: list[PictureDraft] | None = None, allow_pictures: bool = True) -> None:
         super().__init__(parent)
         self.setWindowTitle("Edit scenario" if data else "New scenario")
-        self.setMinimumWidth(520)
         self._result: ScenarioInput | None = None
 
         self.name = QLineEdit(placeholderText="e.g. Add a product to the cart and check out")
@@ -76,11 +115,16 @@ class ScenarioDialog(_RunAs, QDialog):
         form.addRow("Steps", self.steps)
         form.addRow("Expected result", self.expected_result)
         form.addRow("Test data", self.test_data)
+        self.pictures_box = PicturesBox(pictures, self)
+        if allow_pictures:
+            form.addRow("Pictures", self.pictures_box)
+        else:  # e.g. editing a suggestion: pictures are added later, on the scenario itself
+            self.pictures_box.hide()
         self._add_run_as(form, accounts, account_id)
         form.addRow("", hint)
 
         layout = QVBoxLayout(self)
-        layout.addLayout(form)
+        layout.addWidget(_scrollable(form))
         layout.addWidget(_buttons(self))
 
         if data:
@@ -107,15 +151,18 @@ class ScenarioDialog(_RunAs, QDialog):
     def data(self) -> ScenarioInput | None:
         return self._result
 
+    def pictures(self) -> list[PictureDraft]:
+        return self.pictures_box.pictures()
+
 
 class SmokePageDialog(_RunAs, QDialog):
     """Describe one page for a smoke test. Claude writes the checklist from this."""
 
     def __init__(self, parent: QWidget | None = None, data: SmokePageInput | None = None,
-                 accounts: list | None = None, account_id: int | None = None) -> None:
+                 accounts: list | None = None, account_id: int | None = None,
+                 pictures: list[PictureDraft] | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Edit smoke-test page" if data else "New smoke-test page")
-        self.setMinimumWidth(560)
         self._result: SmokePageInput | None = None
 
         self.page_name = QLineEdit(placeholderText="e.g. Login page")
@@ -133,9 +180,11 @@ class SmokePageDialog(_RunAs, QDialog):
         self._add_run_as(form, accounts, account_id)
         form.addRow("Page information", self.page_information)
         form.addRow("Expected elements", self.expected_elements)
+        self.pictures_box = PicturesBox(pictures, self)
+        form.addRow("Pictures", self.pictures_box)
 
         layout = QVBoxLayout(self)
-        layout.addLayout(form)
+        layout.addWidget(_scrollable(form))
         layout.addWidget(_buttons(self))
 
         if data:
@@ -164,6 +213,9 @@ class SmokePageDialog(_RunAs, QDialog):
 
     def data(self) -> SmokePageInput | None:
         return self._result
+
+    def pictures(self) -> list[PictureDraft]:
+        return self.pictures_box.pictures()
 
 
 class StepDialog(QDialog):

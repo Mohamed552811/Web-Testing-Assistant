@@ -32,12 +32,13 @@ from PySide6.QtWidgets import (
 )
 
 from wta import cost, snackbar
-from wta.db import Database, library, store
+from wta.db import Database, library, pictures, store
 from wta.db import runs as run_store
 from wta.db import scenarios as sc
 from wta.db import site_notes
 from wta.db.models import MAX_SCENARIOS_PER_BATCH, ReviewDecision, Scenario, ScenarioKind, Step, StepStatus
 from wta.library_dialog import LibraryDialog
+from wta.pictures_box import PictureStrip
 from wta.review_widgets import BugCard, ScreenshotCard, StatusFilterBar
 from wta.scenario_dialogs import ScenarioDialog, SmokePageDialog, StepDialog
 from wta.step_table import (
@@ -55,6 +56,11 @@ DECISION_LABELS = {
     ReviewDecision.RERUN_REQUESTED: "Re-run requested",
 }
 
+
+
+def _with_pictures(drafts: list) -> str:
+    """" with 2 pictures" for a snackbar, or "" without pictures."""
+    return f" with {len(drafts)} picture{'s' if len(drafts) > 1 else ''}" if drafts else ""
 
 class ScenarioTab(QWidget):
     status_message = Signal(str)
@@ -112,6 +118,9 @@ class ScenarioTab(QWidget):
         scenario_box = QGroupBox("Pages to smoke-test" if self.smoke else "Scenarios")
         scenario_layout = QVBoxLayout(scenario_box)
         scenario_layout.addWidget(self.scenario_list)
+        # The selected scenario's pictures, read-only, to compare with Claude's screenshots while reviewing.
+        self.picture_strip = PictureStrip(self.db, self)
+        scenario_layout.addWidget(self.picture_strip)
         scenario_layout.addLayout(scenario_buttons)
 
         # Steps
@@ -322,6 +331,7 @@ class ScenarioTab(QWidget):
         )
         accounts = dict(self._accounts())
         multi = len(accounts) > 1
+        picture_counts = pictures.counts(self.db, [s.id for s in scenarios])
         self.scenario_list.blockSignals(True)
         self.scenario_list.clear()
         for scenario in scenarios:
@@ -339,6 +349,9 @@ class ScenarioTab(QWidget):
                     f"Steps:\n{scenario.test_steps or '—'}\n\nExpected result: {scenario.expected_result or '—'}"
                     f"\nTest data: {scenario.test_data or '—'}"
                 )
+            count = picture_counts.get(scenario.id, 0)
+            if count:
+                item.setText(item.text() + f"  · {count} picture{'s' if count > 1 else ''}")
             item.setData(Qt.ItemDataRole.UserRole, scenario)
             self.scenario_list.addItem(item)
         row = next((i for i, s in enumerate(scenarios) if s.id == keep), 0 if scenarios else -1)
@@ -402,8 +415,9 @@ class ScenarioTab(QWidget):
             QMessageBox.warning(self, f"Add {self.item_name}", str(exc))
             return
         sc.set_account(self.db, scenario.id, dialog.account_id())
+        pictures.replace_for_scenario(self.db, scenario.id, dialog.pictures())
         self._load_scenarios(select_id=scenario.id)
-        snackbar.show(self, f"{self.item_name.capitalize()} “{scenario.name}” added.")
+        snackbar.show(self, f"{self.item_name.capitalize()} “{scenario.name}” added{_with_pictures(dialog.pictures())}.")
 
     def edit_scenario(self) -> None:
         scenario = self._current_scenario()
@@ -411,20 +425,24 @@ class ScenarioTab(QWidget):
             return
         if scenario.smoke_page is not None:
             dialog = SmokePageDialog(self, sc.SmokePageInput.of(scenario.smoke_page), accounts=self._accounts(),
-                                     account_id=scenario.account_id)
+                                     account_id=scenario.account_id,
+                                     pictures=pictures.drafts_for_scenario(self.db, scenario.id))
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 sc.update_smoke_page(self.db, scenario.id, dialog.data())
                 sc.set_account(self.db, scenario.id, dialog.account_id())
+                pictures.replace_for_scenario(self.db, scenario.id, dialog.pictures())
                 self._load_scenarios(select_id=scenario.id)
-                snackbar.show(self, "Smoke page saved.")
+                snackbar.show(self, f"Smoke page saved{_with_pictures(dialog.pictures())}.")
             return
         dialog = ScenarioDialog(self, sc.ScenarioInput.of(scenario), accounts=self._accounts(),
-                                account_id=scenario.account_id)
+                                account_id=scenario.account_id,
+                                pictures=pictures.drafts_for_scenario(self.db, scenario.id))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             sc.update_scenario(self.db, scenario.id, dialog.data())
             sc.set_account(self.db, scenario.id, dialog.account_id())
+            pictures.replace_for_scenario(self.db, scenario.id, dialog.pictures())
             self._load_scenarios(select_id=scenario.id)
-            snackbar.show(self, "Scenario saved.")
+            snackbar.show(self, f"Scenario saved{_with_pictures(dialog.pictures())}.")
 
     def add_from_library(self) -> None:
         if self.session_id is None:
@@ -491,6 +509,7 @@ class ScenarioTab(QWidget):
     def _load_steps(self, select_id: int | None = None) -> None:
         keep = select_id if select_id is not None else getattr(self._current_step(), "id", None)
         scenario = self._current_scenario()
+        self.picture_strip.show_scenario(scenario.id if scenario else None)
         steps = sc.scenario_steps(self.db, scenario.id) if scenario else []
         self._page_loads = run_store.latest_page_loads(self.db, scenario.id) if scenario else {}
         self.step_model.set_steps(steps)
