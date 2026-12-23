@@ -39,9 +39,11 @@ from wta.designer.history_dialog import HistoryDialog
 from wta.designer.questions_panel import QuestionsPanel
 from wta.designer.results_panel import ResultsPanel
 from wta.designer.search import find
+from wta.designer.tfs_export_dialog import ExportGroup, TfsExportDialog
 from wta.designer.tfs_id_dialog import EditIconDelegate, TfsIdDialog
 from wta.designer.tfs_links import TfsLinksBar
 from wta.tfs.backlogs import Backlog
+from wta.tfs.cases import CREATED, UPDATED
 
 ALL_SHEETS = -1
 
@@ -78,9 +80,13 @@ class DesignerWorkspace(QWidget):
         icons.set_icon(self.change_button, "folder-open")
         self.export_button = QPushButton("Export…")
         icons.set_icon(self.export_button, "download")
+        self.tfs_export_button = QPushButton("Export to TFS…")
+        icons.set_icon(self.tfs_export_button, "arrow-up")
+        self.tfs_export_button.hide()  # until a TFS connection is saved
         header = QHBoxLayout()
         header.addWidget(self.title, 1)
         header.addWidget(self.export_button)
+        header.addWidget(self.tfs_export_button)
         header.addWidget(self.settings_button)
         header.addWidget(self.change_button)
 
@@ -141,6 +147,7 @@ class DesignerWorkspace(QWidget):
         self.search_button.clicked.connect(self.find_backlog)
         self.backlogs.currentItemChanged.connect(lambda current, _prev: self._backlog_chosen(current))
         self.export_button.clicked.connect(self.export)
+        self.tfs_export_button.clicked.connect(self.export_to_tfs)
         if db is not None:
             self.tfs_links.updated.connect(self._show_tfs_links)
             self.edit_icons.clicked.connect(
@@ -197,6 +204,7 @@ class DesignerWorkspace(QWidget):
 
     def _show_tfs_links(self) -> None:
         self.edit_icons.enabled = self.tfs_links.connection is not None
+        self.tfs_export_button.setVisible(self.tfs_links.connection is not None)
         # Only the texts change: refilling the list would reload the panels and lose what is being typed.
         for row in range(self.backlogs.count()):
             item = self.backlogs.item(row)
@@ -457,6 +465,29 @@ class DesignerWorkspace(QWidget):
         if target is None:
             return
         self.write_export(target, fmt, entries, settings, per_backlog, dialog.tag())
+
+    def export_to_tfs(self) -> None:
+        if self.view is None or self.tfs_links.connection is None:
+            return
+        groups = []
+        for sheet in self.view.sheets:
+            for b in sheet.backlogs:
+                cases = content.current_cases(self.db, b.id)
+                if cases:
+                    groups.append(ExportGroup(f"{sheet.name} · #{b.number}  {b.title}", b.id,
+                                              self.tfs_links.links.get(b.id), cases))
+        if not groups:
+            QMessageBox.information(self, "Export to TFS", "No backlog of this workbook has test cases yet.")
+            return
+        dialog = TfsExportDialog(self.tfs_links, groups, self.current_backlog_id(),
+                                 {c.row_id for c in self.results_panel.selected_cases()}, self)
+        dialog.exec()
+        if dialog.results:
+            content.log_export(self.db, self.tester_name(), "tfs", {
+                "workbook_id": self.workbook_id, "results": [[r.row_id, r.status, r.tfs_id] for r in dialog.results]})
+            done = sum(r.status in (CREATED, UPDATED) for r in dialog.results)
+            self.status_message.emit(f"Exported {done} test case(s) to TFS.")
+        dialog.deleteLater()
 
     def write_export(self, target: Path, fmt: str, entries, settings, per_backlog: bool, tag: str) -> list[Path]:
         try:

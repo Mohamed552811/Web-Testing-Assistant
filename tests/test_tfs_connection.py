@@ -109,7 +109,7 @@ class CheckTests(FakeServerCase):
         self.assertEqual("7.0", report[check.SIGN_IN]["result"]["api_version"])
         self.assertEqual(USER, report["Signed-in user"]["result"])
         self.assertEqual(STEPS, report["Read the test case's steps"]["result"]["fields"]["Microsoft.VSTS.TCM.Steps"])
-        self.assertEqual({"area": 2, "iteration": 1}, report["Area and iteration paths"]["result"])
+        self.assertEqual({"area": 2, "iteration": 2}, report["Area and iteration paths"]["result"])
         self.assertEqual(0, fake.saved)
         self.assertEqual(3, sum(query.get("validateOnly") == "true" for _m, _p, query, _b in fake.requests))
         patch = next(body for _m, path, _q, body in fake.requests if path.endswith("$Test Case"))

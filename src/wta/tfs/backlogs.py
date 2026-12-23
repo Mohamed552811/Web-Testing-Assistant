@@ -30,8 +30,12 @@ class BacklogLink:
     asked_id: int = 0  # the ID that was looked up; 0 when the backlog has none
 
 
+def web_url(collection: str, project: str, tfs_id: int) -> str:
+    return f"{collection}/{urllib.parse.quote(project, safe='')}/_workitems/edit/{tfs_id}"
+
+
 def item_url(collection: str, link: BacklogLink) -> str:
-    return f"{collection}/{urllib.parse.quote(link.project, safe='')}/_workitems/edit/{link.tfs_id}"
+    return web_url(collection, link.project, link.tfs_id)
 
 
 def _backlog_types(client: TfsClient) -> set[str]:

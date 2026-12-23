@@ -22,6 +22,7 @@ class FakeTfs:
         self.redirect_to = redirect_to
         self.requests: list[tuple[str, str, dict, object]] = []  # method, path, query, body
         self.saved = 0  # writes without validateOnly
+        self.items: dict[int, dict] = {}  # what was created: id -> rev, kind, fields, relations
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -82,22 +83,24 @@ class FakeTfs:
                                    {"referenceName": "System.LinkTypes.Hierarchy-Forward", "name": "Child"}]}
         if method == "GET" and path == f"{collection}/wit/workitems":
             ids = [int(i) for i in query["ids"].split(",")]
+            made = {i: {"id": i, "fields": self.items[i]["fields"]} for i in ids if i in self.items}
             if len(ids) > 200:
                 return 400, {"message": "too many ids"}
-            if query.get("errorPolicy") != "omit" and set(ids) - set(ITEMS):
+            if query.get("errorPolicy") != "omit" and set(ids) - set(ITEMS) - set(made):
                 return 404, {"message": "a work item does not exist"}
             return 200, {"value": [{"id": i, "fields": dict(zip(
                 ("System.WorkItemType", "System.Title", "System.TeamProject", "System.State"),
-                (*ITEMS[i], "Active")))} if i in ITEMS else None for i in ids]}
+                (*ITEMS[i], "Active")))} if i in ITEMS else made.get(i) for i in ids]}
         if not path.startswith(f"{project}/wit/"):
             return 404, {"message": f"No project or route: {path}"}
         route = path.removeprefix(f"{project}/wit/")
         if method in ("POST", "PATCH") and route.startswith("workitems/"):
             if handler.headers.get("Content-Type") != "application/json-patch+json":
                 return 415, {"message": "wrong content type"}
-            if query.get("validateOnly") != "true":
-                self.saved += 1
-            return 200, {"id": 0, "fields": {}}
+            if query.get("validateOnly") == "true":
+                return 200, {"id": 0, "fields": {}}
+            self.saved += 1
+            return self._write(route.removeprefix("workitems/"), body)
         if method == "POST" and route == "wiql":
             return 200, {"workItems": [{"id": 21 if "'Bug'" in body["query"] else 11}]}
         if method != "GET":
@@ -105,12 +108,18 @@ class FakeTfs:
         if route.startswith("workitems/"):
             kinds = {"5": "Product Backlog Item", "11": "Test Case", "21": "Bug"}
             item_id = route.removeprefix("workitems/")
+            if item_id.isdigit() and int(item_id) in self.items:
+                return 200, {"id": int(item_id), **self.items[int(item_id)]}
+            if int(item_id) in ITEMS and query.get("$expand") == "relations" and item_id != "5":
+                return 200, {"id": int(item_id), "rev": 1, "fields": {"System.Title": ITEMS[int(item_id)][1]},
+                             "relations": self._tested_by(item_id)}
             if item_id not in kinds:
                 return 404, {"message": f"Work item {item_id} does not exist."}
             fields = {"System.WorkItemType": kinds[item_id], "System.Title": f"Item {item_id}"}
             if item_id == "11":
                 fields["Microsoft.VSTS.TCM.Steps"] = STEPS
-            return 200, {"id": int(item_id), "fields": fields, "relations": [{"rel": "AttachedFile", "url": "x"}]}
+            return 200, {"id": int(item_id), "fields": fields, "relations": [{"rel": "AttachedFile", "url": "x"},
+                                                                              *self._tested_by(item_id)]}
         answers = {
             "workitemtypes": [{"name": "Bug"}, {"name": "Test Case"}, {"name": "Product Backlog Item"}],
             "workitemtypecategories": [
@@ -121,7 +130,42 @@ class FakeTfs:
             "workitemtypes/Bug/fields": [{"referenceName": "System.Title", "alwaysRequired": True}],
             "workitemtypes/Test Case/fields": [{"referenceName": "System.Title", "alwaysRequired": True},
                                                {"referenceName": "System.Tags", "alwaysRequired": False}],
-            "classificationnodes": [{"structureType": "area", "children": [{"structureType": "area"}]},
-                                    {"structureType": "iteration"}],
+            "classificationnodes": [{"structureType": "area", "name": PROJECT,
+                                     "children": [{"structureType": "area", "name": "Orders"}]},
+                                    {"structureType": "iteration", "name": PROJECT,
+                                     "children": [{"structureType": "iteration", "name": "Sprint 1"}]}],
         }
         return (200, {"value": answers[route]}) if route in answers else (404, {"message": f"No route: {route}"})
+
+    def _tested_by(self, item_id: str) -> list[dict]:
+        """The other side of the "Tests" links, as the server keeps it."""
+        return [{"rel": "Microsoft.VSTS.Common.TestedBy-Forward", "url": f"{self.url}/_apis/wit/workItems/{i}"}
+                for i, item in self.items.items() for r in item["relations"]
+                if r["rel"] == "Microsoft.VSTS.Common.TestedBy-Reverse" and r["url"].endswith(f"/{item_id}")]
+
+    def _write(self, target: str, patch: list[dict]):
+        if target.startswith("$"):
+            item_id = 1000 + len(self.items)
+            item = {"rev": 0, "fields": {"System.WorkItemType": target[1:]}, "relations": []}
+        elif target.isdigit() and int(target) in self.items:
+            item_id = int(target)
+            item = json.loads(json.dumps(self.items[item_id]))
+        else:
+            return 404, {"message": f"Work item {target} does not exist."}
+        for step in patch:
+            path, value = step["path"], step.get("value")
+            if step["op"] == "test":
+                if path != "/rev" or value != item["rev"]:
+                    return 412, {"message": "The work item was changed by someone else."}
+            elif path == "/relations/-":
+                item["relations"].append(value)
+            elif step["op"] == "remove":
+                del item["relations"][int(path.rsplit("/", 1)[1])]
+            else:  # the server stores HTML a little differently from how it was sent
+                name = path.removeprefix("/fields/")
+                item["fields"][name] = value.replace("<br/>", "<br>") if name == "System.Description" else value
+        if not item["fields"].get("System.Title"):
+            return 400, {"message": "TF401320: Rule Error for field Title. It cannot be empty."}
+        item["rev"] += 1
+        self.items[item_id] = item
+        return 200, {"id": item_id, **item}
