@@ -12,8 +12,8 @@ from wta import icons
 from wta.db import Database
 from wta.db import tfs as store
 from wta.tfs.backlogs import Backlog, BacklogLink, item_url, lookup
-from wta.tfs.client import VERSIONS, TfsClient, TfsError
-from wta.tfs.credentials import CredentialError, TokenVault
+from wta.tfs.client import TfsClient, TfsError
+from wta.tfs.credentials import TokenVault, client_for
 
 
 class LookupWorker(QObject):
@@ -84,16 +84,7 @@ class TfsLinksBar(QWidget):
         return item_url(self.connection.collection_url, link) if link and link.tfs_id and self.connection else ""
 
     def client(self) -> tuple[TfsClient | None, str]:
-        """A client for the saved connection, or None and why there is none."""
-        if self.connection is None:
-            return None, "There is no TFS connection."
-        try:
-            token = self.vault.load(self.connection.collection_url)
-        except CredentialError as error:
-            return None, str(error)
-        if not token:
-            return None, "No saved token. Open Tools → TFS connection and paste one."
-        return TfsClient(*self._key(), token, self.connection.api_version or VERSIONS[-1]), ""
+        return client_for(self.connection, self.vault)
 
     def refresh(self) -> None:
         if self.connection is None or self.busy or not self.backlogs:

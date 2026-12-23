@@ -5,6 +5,7 @@ redirect would carry the token to another address.
 """
 
 import base64
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -76,30 +77,48 @@ class TfsClient:
     def call(self, method: str, path: str, *, query: dict | None = None, body=None, patch: bool = False,
              version: str | None = "", in_project: bool = True):
         """One request; returns the decoded JSON or raises TfsError. version=None sends no api-version."""
+        data, headers = None, {}
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json-patch+json" if patch else "application/json"
+        return _decoded(*self._send(method, path, query, data, headers, version, in_project))
+
+    def download(self, path: str, limit: int) -> bytes:
+        """A file, at most `limit` bytes."""
+        raw, status = self._send("GET", path, None, None, {"Accept": "application/octet-stream"},
+                                 in_project=False, limit=limit)
+        if len(raw) > limit:
+            raise TfsError(status, f"A file is larger than {limit // (1024 * 1024)} MB.")
+        return raw
+
+    def upload(self, path: str, query: dict, data: bytes):
+        return _decoded(*self._send("POST", path, query, data, {"Content-Type": "application/octet-stream"}))
+
+    def _send(self, method: str, path: str, query: dict | None, data: bytes | None, headers: dict,
+              version: str | None = "", in_project: bool = True, limit: int | None = None) -> tuple[bytes, int]:
         base = self.collection + ("/" + urllib.parse.quote(self.project, safe="") if in_project else "")
         params = dict(query or {})
         if version is not None:
             params["api-version"] = version or self.version
         url = f"{base}/_apis{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
-        headers = {"Authorization": self._auth, "Accept": "application/json"}
-        data = None
-        if body is not None:
-            data = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json-patch+json" if patch else "application/json"
-        request = urllib.request.Request(url, data=data, method=method, headers=headers)
+        request = urllib.request.Request(url, data=data, method=method, headers={
+            "Authorization": self._auth, "Accept": "application/json", **headers})
         try:
             with self._opener.open(request, timeout=TIMEOUT) as response:
-                raw, status = response.read(), response.status
+                return response.read() if limit is None else response.read(limit + 1), response.status
         except urllib.error.HTTPError as error:
             with error:
                 raise TfsError(error.code, _message(error)) from None
-        except OSError as error:  # URLError, timeouts and certificate errors
+        except (OSError, http.client.HTTPException) as error:  # URLError, timeouts and certificate errors
             raise TfsError(0, f"The server did not answer: {getattr(error, 'reason', error)}") from None
-        try:
-            return json.loads(raw)
-        except ValueError:
-            raise TfsError(status, "The server answered with a page instead of data. "
-                                   "Check the address and the token.") from None
+
+
+def _decoded(raw: bytes, status: int):
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise TfsError(status, "The server answered with a page instead of data. "
+                               "Check the address and the token.") from None
 
 
 def _message(error: urllib.error.HTTPError) -> str:

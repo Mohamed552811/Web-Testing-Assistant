@@ -8,6 +8,8 @@ import ctypes
 import sys
 from ctypes import wintypes
 
+from wta.tfs.client import VERSIONS, TfsClient
+
 TARGET = "Web Testing Assistant: TFS token"
 _GENERIC = 1
 _PERSIST_LOCAL_MACHINE = 2  # this user on this computer, kept after sign-out, never roamed
@@ -80,3 +82,16 @@ class TokenVault:
     def remove(self) -> None:
         if not _api().CredDeleteW(self.target, _GENERIC, 0) and ctypes.get_last_error() != _NOT_FOUND:
             raise _failed("remove")
+
+
+def client_for(connection, vault: TokenVault) -> tuple[TfsClient | None, str]:
+    """A client for the saved connection (a TfsConnection or None), or None and why there is none."""
+    if connection is None:
+        return None, "There is no TFS connection. Open Tools → TFS connection."
+    try:
+        token = vault.load(connection.collection_url)
+    except CredentialError as error:
+        return None, str(error)
+    if not token:
+        return None, "No saved token. Open Tools → TFS connection and paste one."
+    return TfsClient(connection.collection_url, connection.project, token, connection.api_version or VERSIONS[-1]), ""

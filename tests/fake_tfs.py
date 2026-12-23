@@ -23,6 +23,7 @@ class FakeTfs:
         self.requests: list[tuple[str, str, dict, object]] = []  # method, path, query, body
         self.saved = 0  # writes without validateOnly
         self.items: dict[int, dict] = {}  # what was created: id -> rev, kind, fields, relations
+        self.files: dict[str, bytes] = {}  # attachments: ID -> content
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -47,7 +48,8 @@ class FakeTfs:
         path = urllib.parse.unquote(parts.path)
         query = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
         raw = handler.rfile.read(int(handler.headers.get("Content-Length") or 0))
-        body = json.loads(raw) if raw else None
+        binary = handler.headers.get("Content-Type") == "application/octet-stream"
+        body = raw if binary else json.loads(raw) if raw else None
         self.requests.append((handler.command, path, query, body))
         if self.redirect_to:
             handler.send_response(302)
@@ -62,7 +64,7 @@ class FakeTfs:
             status, answer = 400, {"message": "The requested REST API version is out of range for this server."}
         else:
             status, answer = self._route(handler, path, query, body)
-        data = json.dumps(answer).encode()
+        data = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
         handler.send_response(status)
         handler.send_header("Content-Type", "application/json")
         handler.send_header("Content-Length", str(len(data)))
@@ -91,6 +93,8 @@ class FakeTfs:
             return 200, {"value": [{"id": i, "fields": dict(zip(
                 ("System.WorkItemType", "System.Title", "System.TeamProject", "System.State"),
                 (*ITEMS[i], "Active")))} if i in ITEMS else made.get(i) for i in ids]}
+        if path.startswith((f"{collection}/wit/workitems/", f"{collection}/wit/attachments/")):
+            path = path.replace(collection, project, 1)  # these two also work without the project
         if not path.startswith(f"{project}/wit/"):
             return 404, {"message": f"No project or route: {path}"}
         route = path.removeprefix(f"{project}/wit/")
@@ -101,6 +105,20 @@ class FakeTfs:
                 return 200, {"id": 0, "fields": {}}
             self.saved += 1
             return self._write(route.removeprefix("workitems/"), body)
+        if method == "POST" and route == "attachments":
+            file_id = f"{len(self.files):08x}-0000-0000-0000-000000000000"
+            self.files[file_id] = body
+            return 201, {"id": file_id, "url": f"{self.url}/_apis/wit/attachments/{file_id}?fileName={query['fileName']}"}
+        if method == "GET" and route.startswith("attachments/"):
+            file = self.files.get(route.removeprefix("attachments/"))
+            return (404, {"message": "The attachment does not exist."}) if file is None else (200, file)
+        if route == "wiql/q-flat":
+            return 200, {"workItems": [{"id": i} for i in self.items]}
+        if route == "wiql/q-tree":
+            return 200, {"workItemRelations": [{"target": {"id": i}} for i in self.items]}
+        if method == "POST" and route == "wiql" and "IN GROUP" in body["query"]:
+            return 200, {"workItems": [{"id": i} for i, item in self.items.items()
+                                       if item["fields"]["System.WorkItemType"] == "Bug"][:int(query["$top"])]}
         if method == "POST" and route == "wiql":
             return 200, {"workItems": [{"id": 21 if "'Bug'" in body["query"] else 11}]}
         if method != "GET":
@@ -120,7 +138,16 @@ class FakeTfs:
                 fields["Microsoft.VSTS.TCM.Steps"] = STEPS
             return 200, {"id": int(item_id), "fields": fields, "relations": [{"rel": "AttachedFile", "url": "x"},
                                                                               *self._tested_by(item_id)]}
+        if route == "queries":
+            return 200, {"value": [{"id": "f1", "name": "Shared Queries", "path": "Shared Queries", "isFolder": True,
+                                    "hasChildren": True, "children": [
+                                        {"id": "q-flat", "path": "Shared Queries/Open bugs"},
+                                        {"id": "f2", "path": "Shared Queries/Team", "isFolder": True,
+                                         "hasChildren": True}]}]}
+        if route == "queries/f2":
+            return 200, {"id": "f2", "isFolder": True, "children": [{"id": "q-tree", "path": "Shared Queries/Team/Tree"}]}
         answers = {
+            "workitemtypes/Bug/states": [{"name": "New"}, {"name": "Resolved"}],
             "workitemtypes": [{"name": "Bug"}, {"name": "Test Case"}, {"name": "Product Backlog Item"}],
             "workitemtypecategories": [
                 {"referenceName": "Microsoft.RequirementCategory",

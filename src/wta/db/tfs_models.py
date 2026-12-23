@@ -3,7 +3,7 @@ wta.tfs.credentials."""
 
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wta.db.models import Base, utcnow
@@ -57,3 +57,30 @@ class TfsTestCase(Base):
     sent: Mapped[str] = mapped_column(String(64), default="")  # see wta.tfs.cases.CaseItem
     seen: Mapped[str] = mapped_column(String(64), default="")
     exported_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class TfsBug(Base):
+    """A bug that was imported for a retest. Work item IDs are unique in a collection."""
+
+    __tablename__ = "tfs_bug"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    collection_url: Mapped[str] = mapped_column(Text)
+    project: Mapped[str] = mapped_column(String(200))
+    tfs_id: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(Text, default="")
+    imported_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("collection_url", "tfs_id", name="uq_tfs_bug"),)
+
+
+class TfsBugComment(Base):
+    """A retest result that was added to the bug as a comment."""
+
+    __tablename__ = "tfs_bug_comment"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    bug_id: Mapped[int] = mapped_column(ForeignKey("tfs_bug.id", ondelete="CASCADE"))
+    scenario_id: Mapped[int | None] = mapped_column(ForeignKey("scenario.id", ondelete="SET NULL"))
+    verdict: Mapped[str] = mapped_column(String(20))
+    commented_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

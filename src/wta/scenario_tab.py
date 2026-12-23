@@ -36,6 +36,7 @@ from wta.db import Database, library, pictures, store
 from wta.db import runs as run_store
 from wta.db import scenarios as sc
 from wta.db import site_notes
+from wta.db import tfs as tfs_store
 from wta.db.models import MAX_SCENARIOS_PER_BATCH, ReviewDecision, Scenario, ScenarioKind, Step, StepStatus
 from wta.library_dialog import LibraryDialog
 from wta.pictures_box import PictureStrip
@@ -49,6 +50,10 @@ from wta.step_table import (
     StatusBadgeDelegate,
     StepTableModel,
 )
+from wta.tfs.credentials import TokenVault
+from wta.tfs.retest import is_reviewed
+from wta.tfs_comment_dialog import TfsCommentDialog
+from wta.tfs_import_dialog import TfsImportDialog
 
 DECISION_LABELS = {
     ReviewDecision.APPROVED: "Approved",
@@ -78,10 +83,13 @@ class ScenarioTab(QWidget):
         self.session_id: int | None = None
         self.site = ""
         self.batch: int = 1
+        self.vault = TokenVault()  # the TFS token
 
         # Batch row
         self.batch_combo = QComboBox()
         self.new_batch_button = QPushButton("New batch…")
+        self.tfs_import_button = QPushButton("Import from TFS…")
+        self.tfs_import_button.setToolTip("Make scenarios from TFS bugs, to retest them")
         self.run_button = QPushButton("Run batch")
         self.run_button.setToolTip("Run Claude Code on scenarios in this batch that have no results or need a re-run")
         self.run_button.setStyleSheet("font-weight: bold;")
@@ -91,6 +99,7 @@ class ScenarioTab(QWidget):
         batch_row.addWidget(QLabel("Batch"))
         batch_row.addWidget(self.batch_combo)
         batch_row.addWidget(self.new_batch_button)
+        batch_row.addWidget(self.tfs_import_button)
         batch_row.addStretch(1)
         batch_row.addWidget(self.estimate_label)
         batch_row.addWidget(self.run_button)
@@ -147,6 +156,8 @@ class ScenarioTab(QWidget):
         for w in (self.add_step_button, self.edit_step_button, self.delete_step_button):
             step_buttons.addWidget(w)
         step_buttons.addStretch(1)
+        self.tfs_comment_button = QPushButton("Comment on TFS bug…")
+        step_buttons.addWidget(self.tfs_comment_button)
         self.steps_box = QGroupBox("Steps")
         steps_layout = QVBoxLayout(self.steps_box)
         steps_layout.addWidget(self.filter_bar)
@@ -229,6 +240,8 @@ class ScenarioTab(QWidget):
         self.from_library_button.clicked.connect(self.add_from_library)
         self.save_library_button.clicked.connect(self.save_to_library)
         self.suggest_button.clicked.connect(self.suggest_requested)
+        self.tfs_import_button.clicked.connect(self.import_from_tfs)
+        self.tfs_comment_button.clicked.connect(self.comment_on_tfs_bug)
         self.step_table.selectionModel().currentRowChanged.connect(lambda *_: self._show_step())
         self.step_table.doubleClicked.connect(lambda _index: self.edit_step())
         self.add_step_button.clicked.connect(self.add_step)
@@ -241,7 +254,39 @@ class ScenarioTab(QWidget):
         self.filter_bar.filter_changed.connect(lambda _key: self._apply_filter())
         self.bug_card.saved.connect(self._bug_saved)
 
+        self.load_tfs_connection()
         self.set_session(None)
+
+    # --- TFS bugs --------------------------------------------------------------
+
+    def load_tfs_connection(self) -> None:
+        """Show the import only when there is a TFS connection to import from."""
+        self.tfs_import_button.setVisible(not self.smoke and tfs_store.load(self.db) is not None)
+
+    def import_from_tfs(self) -> None:
+        if self.session_id is None:
+            return
+        room = MAX_SCENARIOS_PER_BATCH - self.scenario_list.count()
+        dialog = TfsImportDialog(self.db, self.session_id, self.batch, room, self.vault, self)
+        dialog.exec()
+        if dialog.imported:
+            self._load_scenarios(select_id=dialog.last_scenario_id)
+            snackbar.show(self, f"Imported {dialog.imported} bug(s) from TFS.")
+
+    def comment_on_tfs_bug(self) -> None:
+        scenario = self._current_scenario()
+        if scenario is None or scenario.tfs_bug_id is None:
+            return
+        dialog = TfsCommentDialog(self.db, scenario, self.vault, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            snackbar.show(self, f"Comment added to TFS bug {dialog.bug.tfs_id}.")
+
+    def _update_tfs_comment(self, scenario: Scenario | None, steps: list[Step]) -> None:
+        self.tfs_comment_button.setVisible(scenario is not None and scenario.tfs_bug_id is not None)
+        ready = is_reviewed(steps)
+        self.tfs_comment_button.setEnabled(ready)
+        self.tfs_comment_button.setToolTip("Add the retest result to the bug. You see the text first." if ready
+                                           else "Run the scenario and review every step first")
 
     # --- running ---------------------------------------------------------------
 
@@ -259,6 +304,7 @@ class ScenarioTab(QWidget):
             self.add_scenario_button.setEnabled(False)
             self.remove_scenario_button.setEnabled(False)
             self.from_library_button.setEnabled(False)
+            self.tfs_import_button.setEnabled(False)
             self.suggest_button.setEnabled(False)
         else:
             self._load_scenarios()  # recomputes the scenario buttons (e.g. batch full)
@@ -364,6 +410,7 @@ class ScenarioTab(QWidget):
         self.remove_scenario_button.setEnabled(bool(scenarios))
         self.from_library_button.setEnabled(len(scenarios) < MAX_SCENARIOS_PER_BATCH)
         self.suggest_button.setEnabled(len(scenarios) < MAX_SCENARIOS_PER_BATCH)
+        self.tfs_import_button.setEnabled(True)  # also with a full batch: it updates, and fills the library
         self.save_library_button.setEnabled(bool(scenarios))
         self._update_estimate()
         self._load_steps()
@@ -514,6 +561,7 @@ class ScenarioTab(QWidget):
         self._page_loads = run_store.latest_page_loads(self.db, scenario.id) if scenario else {}
         self.step_model.set_steps(steps)
         self.filter_bar.set_steps(steps)
+        self._update_tfs_comment(scenario, steps)
         title = "Checks" if self.smoke else "Steps"
         self.steps_box.setTitle(f"{title} — {scenario.name}" if scenario else title)
         self.steps_box.setEnabled(scenario is not None)
