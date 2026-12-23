@@ -1,12 +1,15 @@
-"""Load and save the one TFS connection, and remind the user before its token expires."""
+"""The one TFS connection, the reminder before its token expires, and the work items found for backlogs."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime
 
 from sqlalchemy import delete, select
 
 from wta.db.database import Database
-from wta.db.tfs_models import TfsConnection
+from wta.db.designer_models import BacklogItem
+from wta.db.models import utcnow
+from wta.db.tfs_models import TfsBacklog, TfsConnection
+from wta.tfs.backlogs import BacklogLink
 
 REMIND_DAYS = 7
 
@@ -32,6 +35,8 @@ def save(db: Database, values: ConnectionInput) -> TfsConnection:
         if row is None:
             row = TfsConnection()
             orm.add(row)
+        elif (row.collection_url, row.project) != (values.collection_url, values.project):
+            orm.execute(delete(TfsBacklog))  # found in another project
         for name, value in vars(values).items():
             setattr(row, name, value)
     return row
@@ -40,6 +45,25 @@ def save(db: Database, values: ConnectionInput) -> TfsConnection:
 def remove(db: Database) -> None:
     with db.Session.begin() as orm:
         orm.execute(delete(TfsConnection))
+        orm.execute(delete(TfsBacklog))
+
+
+def backlog_links(db: Database, backlog_ids: list[int]) -> dict[int, BacklogLink]:
+    wanted = set(backlog_ids)
+    with db.Session() as orm:
+        return {row.backlog_item_id: BacklogLink(row.backlog_item_id, row.tfs_id, row.title, row.state, row.kind,
+                                                 row.project, row.problem)
+                for row in orm.scalars(select(TfsBacklog)) if row.backlog_item_id in wanted}
+
+
+def save_backlog_links(db: Database, links: list[BacklogLink]) -> None:
+    """Replace what is stored for these backlogs; one deleted since the lookup started is skipped."""
+    with db.Session.begin() as orm:
+        present = set(orm.scalars(select(BacklogItem.id)))
+        for link in links:
+            if link.backlog_id in present:
+                values = asdict(link)
+                orm.merge(TfsBacklog(backlog_item_id=values.pop("backlog_id"), looked_up_at=utcnow(), **values))
 
 
 def expiry_message(connection: TfsConnection | None, today: date) -> str:

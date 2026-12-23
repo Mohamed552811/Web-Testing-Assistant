@@ -97,6 +97,7 @@ The toolbar of Regression and Smoke holds the session and browser actions: **New
 8. **Settings** on the toolbar or in **Tools** (Ctrl+,): tester name, screenshot timing, default export format, "pause before risky actions" (off by default), the plan usage limit at which a batch pauses (80% of the 5-hour window by default), and the model for scenarios (Claude Code's default) and for smoke tests (Sonnet).
    Next to **Run batch** the app shows an estimate of the plan usage, from your recent runs. Before each scenario after the first, a batch pauses and asks you once usage reaches the limit.
 9. **Tools → TFS connection** connects the app to an Azure DevOps Server (TFS): the collection address, the project and a personal access token with the **Work Items: Read & write** scope. **Test connection** shows what the server accepts and saves nothing on it; **Save test report** writes the findings, with the text of up to three work items, to a file. The app reminds you a week before the token expires. Exporting and importing work items comes in later versions.
+   With a connection saved, **Test Case Design** looks up each backlog of the open workbook in TFS: the backlog's number is the work item's ID, and only the numbers are sent. The list shows the state in TFS, the Backlog tab shows the item with **Open in TFS**, and ⚠ marks what to check: no such item, not a backlog item, another project, or a very different title. Results are kept until you click **Refresh from TFS**. Nothing from TFS is sent to Claude.
 
 The strip at the top shows Claude Code sign-in and your 5-hour and weekly plan usage, each with its reset time (on hover when the window is narrow). Usage is updated during runs from data Claude Code reports. The **refresh** button (↻) asks for it now: it runs one tiny Claude Code call (Haiku, no tools), which uses a very small part of your plan. After a window resets, its old reading shows as "– needs refresh".
 
@@ -123,7 +124,7 @@ The light theme is cream white with a teal accent; the dark theme uses brick red
 
 | Path | Contents |
 |---|---|
-| `wta.sqlite3` | Sessions, scenarios and their pictures, steps, reviews, bugs, runs, site notes, the TFS connection (without its token) |
+| `wta.sqlite3` | Sessions, scenarios and their pictures, steps, reviews, bugs, runs, site notes, the TFS connection (without its token) and the items found for backlogs |
 | `runs/` | One folder per scenario run: prompt, trace, `results.json`, screenshots, `references/` (the scenario's pictures) |
 | `exports/` | Default location for exported reports |
 | `browser-profile/` | The embedded browser's own profile (cookies, cache) |

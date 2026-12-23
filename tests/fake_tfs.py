@@ -9,6 +9,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TOKEN = "fake-token"
 PROJECT = "Test Project"
 USER = "Test Tester"
+# ID: type, title, project
+ITEMS = {1: ("Product Backlog Item", "Login page", PROJECT), 5: ("Product Backlog Item", "Item 5", PROJECT),
+         7: ("Bug", "Orders", PROJECT), 10: ("Product Backlog Item", "Something unrelated", PROJECT),
+         12: ("Product Backlog Item", "Elsewhere", "Other Project")}
 STEPS = '<steps id="0" last="2"><step id="2" type="ActionStep"/></steps>'
 
 
@@ -76,6 +80,15 @@ class FakeTfs:
         if method == "GET" and path == f"{collection}/wit/workitemrelationtypes":
             return 200, {"value": [{"referenceName": "Microsoft.VSTS.Common.TestedBy-Reverse", "name": "Tests"},
                                    {"referenceName": "System.LinkTypes.Hierarchy-Forward", "name": "Child"}]}
+        if method == "GET" and path == f"{collection}/wit/workitems":
+            ids = [int(i) for i in query["ids"].split(",")]
+            if len(ids) > 200:
+                return 400, {"message": "too many ids"}
+            if query.get("errorPolicy") != "omit" and set(ids) - set(ITEMS):
+                return 404, {"message": "a work item does not exist"}
+            return 200, {"value": [{"id": i, "fields": dict(zip(
+                ("System.WorkItemType", "System.Title", "System.TeamProject", "System.State"),
+                (*ITEMS[i], "Active")))} if i in ITEMS else None for i in ids]}
         if not path.startswith(f"{project}/wit/"):
             return 404, {"message": f"No project or route: {path}"}
         route = path.removeprefix(f"{project}/wit/")
@@ -101,6 +114,8 @@ class FakeTfs:
         answers = {
             "workitemtypes": [{"name": "Bug"}, {"name": "Test Case"}, {"name": "Product Backlog Item"}],
             "workitemtypecategories": [
+                {"referenceName": "Microsoft.RequirementCategory",
+                 "workItemTypes": [{"name": "Product Backlog Item"}]},
                 {"referenceName": "Microsoft.BugCategory", "workItemTypes": [{"name": "Bug"}]},
                 {"referenceName": "Microsoft.TestCaseCategory", "workItemTypes": [{"name": "Test Case"}]}],
             "workitemtypes/Bug/fields": [{"referenceName": "System.Title", "alwaysRequired": True}],

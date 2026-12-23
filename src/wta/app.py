@@ -981,7 +981,8 @@ class MainWindow(QMainWindow):
         self.runs_tab.refresh()
 
     def show_tfs_connection(self) -> None:
-        TfsDialog(self.db, self.app_dir / "exports", parent=self).exec()
+        if TfsDialog(self.db, self.app_dir / "exports", parent=self).exec() == QDialog.DialogCode.Accepted:
+            self.designer_workspace.load_tfs_links()
 
     def remind_tfs_token(self) -> None:
         if text := expiry_reminder(self.db):

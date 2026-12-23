@@ -39,6 +39,8 @@ from wta.designer.history_dialog import HistoryDialog
 from wta.designer.questions_panel import QuestionsPanel
 from wta.designer.results_panel import ResultsPanel
 from wta.designer.search import find
+from wta.designer.tfs_links import TfsLinksBar
+from wta.tfs.backlogs import Backlog
 
 ALL_SHEETS = -1
 
@@ -106,6 +108,8 @@ class DesignerWorkspace(QWidget):
         left.addLayout(search_row)
         left.addWidget(self.search_message)
         left.addWidget(self.backlogs, 1)
+        self.tfs_links = TfsLinksBar(db, parent=self) if db is not None else QWidget()
+        left.addWidget(self.tfs_links)
 
         # Right: tabs
         self.backlog_panel = BacklogPanel(db, self) if db is not None else QWidget()
@@ -135,6 +139,7 @@ class DesignerWorkspace(QWidget):
         self.backlogs.currentItemChanged.connect(lambda current, _prev: self._backlog_chosen(current))
         self.export_button.clicked.connect(self.export)
         if db is not None:
+            self.tfs_links.updated.connect(self._show_tfs_links)
             self.backlog_panel.history_requested.connect(self.show_history)
             self.results_panel.handoff_requested.connect(self.hand_off)
             self.results_panel.changed.connect(self._update_generation_state)
@@ -165,6 +170,24 @@ class DesignerWorkspace(QWidget):
         self.sheet_combo.blockSignals(False)
         self.search_message.hide()
         self._fill_backlogs()
+        self.load_tfs_links()
+
+    def load_tfs_links(self) -> None:
+        """Also called when the TFS connection was changed."""
+        if self.view is not None:
+            self.tfs_links.set_backlogs([Backlog(b.id, b.number, b.title) for s in self.view.sheets
+                                         for b in s.backlogs])
+
+    def _show_tfs_links(self) -> None:
+        # Only the texts change: refilling the list would reload the panels and lose what is being typed.
+        for row in range(self.backlogs.count()):
+            item = self.backlogs.item(row)
+            item.setText(self._backlog_text(*item.data(Qt.ItemDataRole.UserRole)))
+        self._show_tfs_item(self.current_backlog_id())
+
+    def _show_tfs_item(self, backlog_id: int | None) -> None:
+        link = self.tfs_links.links.get(backlog_id)
+        self.backlog_panel.show_tfs(link, self.tfs_links.url(backlog_id) if link else "")
 
     def _scope(self) -> int | None:
         data = self.sheet_combo.currentData()
@@ -186,16 +209,7 @@ class DesignerWorkspace(QWidget):
             if scope is not None and sheet.id != scope:
                 continue
             for b in sheet.backlogs:
-                prefix = f"{sheet.name} · " if scope is None else ""
-                repeat = f" ({b.occurrence})" if b.occurrence > 1 else ""
-                flags = []
-                if not b.text_blocks and not b.images:
-                    flags.append("no content")
-                if b.unfinished:
-                    flags.append("unfinished")
-                item = QListWidgetItem(f"{prefix}#{b.number}{repeat}  {b.title}\n"
-                                       f"{len(b.text_blocks)} text · {len(b.images)} picture(s)"
-                                       + (f" · ⚠ {', '.join(flags)}" if flags else ""))
+                item = QListWidgetItem(self._backlog_text(b.id, sheet.id))
                 item.setData(Qt.ItemDataRole.UserRole, (b.id, sheet.id))
                 self.backlogs.addItem(item)
         self.backlogs.blockSignals(False)
@@ -205,6 +219,24 @@ class DesignerWorkspace(QWidget):
             self.backlogs.setCurrentRow(row)
         else:
             self._backlog_chosen(None)
+
+    def _backlog_text(self, backlog_id: int, sheet_id: int) -> str:
+        sheet = next(s for s in self.view.sheets if s.id == sheet_id)
+        b = next(b for b in sheet.backlogs if b.id == backlog_id)
+        prefix = f"{sheet.name} · " if self._scope() is None else ""
+        repeat = f" ({b.occurrence})" if b.occurrence > 1 else ""
+        flags = []
+        if not b.text_blocks and not b.images:
+            flags.append("no content")
+        if b.unfinished:
+            flags.append("unfinished")
+        link = self.tfs_links.links.get(backlog_id)
+        tfs = ""
+        if link:  # on its own line: the list is narrow
+            tfs = f"\nTFS: {link.state}" if not link.problem else \
+                "\n⚠ check TFS link" if link.tfs_id else "\n⚠ not in TFS"
+        return (f"{prefix}#{b.number}{repeat}  {b.title}\n{len(b.text_blocks)} text · {len(b.images)} picture(s)"
+                + (f" · ⚠ {', '.join(flags)}" if flags else "") + tfs)
 
     def current_backlog_id(self) -> int | None:
         item = self.backlogs.currentItem()
@@ -252,6 +284,7 @@ class DesignerWorkspace(QWidget):
         backlog_id = item.data(Qt.ItemDataRole.UserRole)[0] if item else None
         sheet = self._sheet_of(backlog_id) if backlog_id is not None else None
         self.backlog_panel.show_backlog(backlog_id, self.workbook_id, sheet.name if sheet else "")
+        self._show_tfs_item(backlog_id)
         backlog = self.backlog_panel.backlog
         self.results_panel.show_backlog(backlog_id, backlog.number if backlog else "", designer_settings.load(self.db))
         self.questions_panel.show_backlog(backlog_id)
