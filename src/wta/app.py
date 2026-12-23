@@ -584,6 +584,7 @@ class MainWindow(QMainWindow):
                                        (tab.suggest_button, "message-square", None),
                                        (tab.tfs_import_button, "arrow-down", None),
                                        (tab.tfs_comment_button, "message-square", None),
+                                       (tab.tfs_export_button, "arrow-up", None),
                                        (tab.save_library_button, "download", None)):
                 icons.set_icon(button, name, role)
         icons.set_icon(self.run_panel.stop_button, "square", "on-accent")
@@ -995,7 +996,8 @@ class MainWindow(QMainWindow):
     def show_tfs_connection(self) -> None:
         if TfsDialog(self.db, self.app_dir / "exports", parent=self).exec() == QDialog.DialogCode.Accepted:
             self.designer_workspace.load_tfs_links()
-            self.scenario_tab.load_tfs_connection()
+            for tab in self.review_tabs:
+                tab.load_tfs_connection()
 
     def remind_tfs_token(self) -> None:
         if text := expiry_reminder(self.db):

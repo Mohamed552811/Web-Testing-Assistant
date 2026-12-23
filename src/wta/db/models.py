@@ -138,6 +138,8 @@ class LibraryItem(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     tfs_bug_id: Mapped[int | None] = mapped_column(ForeignKey("tfs_bug.id", ondelete="SET NULL"))  # imported from
+    # The designer test case this came from; links its bugs to the exported test case.
+    designer_case_id: Mapped[int | None] = mapped_column(ForeignKey("designer_test_case.id", ondelete="SET NULL"))
 
 
 class TestAccount(Base):
@@ -176,6 +178,8 @@ class Scenario(Base):
     template_id: Mapped[int | None] = mapped_column(ForeignKey("library_item.id", ondelete="SET NULL"))
     # The TFS bug this scenario retests; kept when the library item is deleted.
     tfs_bug_id: Mapped[int | None] = mapped_column(ForeignKey("tfs_bug.id", ondelete="SET NULL"))
+    # The designer test case this came from; links its bugs to the exported test case.
+    designer_case_id: Mapped[int | None] = mapped_column(ForeignKey("designer_test_case.id", ondelete="SET NULL"))
     session: Mapped[TestSession] = relationship(back_populates="scenarios")
     smoke_page: Mapped["SmokePage | None"] = relationship(
         back_populates="scenario", cascade="all, delete-orphan", uselist=False

@@ -102,17 +102,17 @@ def choices(client: TfsClient) -> Choices:
     return Choices(cases.paths(client)[0], _states(client), _queries(client))
 
 
-def _quoted(text: str) -> str:
+def quoted(text: str) -> str:
     return "'" + " ".join(text.split()).replace("'", "''") + "'"
 
 
 def wiql(search: Search) -> str:
     where = ["[System.TeamProject] = @project", "[System.WorkItemType] IN GROUP 'Microsoft.BugCategory'"]
     if search.area:
-        where.append(f"[System.AreaPath] UNDER {_quoted(search.area)}")
+        where.append(f"[System.AreaPath] UNDER {quoted(search.area)}")
     if search.state:
-        where.append(f"[System.State] = {_quoted(search.state)}")
-    where += [f"[System.Tags] CONTAINS {_quoted(tag)}" for tag in search.tags]
+        where.append(f"[System.State] = {quoted(search.state)}")
+    where += [f"[System.Tags] CONTAINS {quoted(tag)}" for tag in search.tags]
     return f"SELECT [System.Id] FROM WorkItems WHERE {' AND '.join(where)} ORDER BY [System.ChangedDate] DESC"
 
 

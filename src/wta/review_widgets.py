@@ -1,9 +1,10 @@
 """Pieces of the review panel: screenshot card, editable bug card, status summary and filter."""
 
+from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -98,6 +99,7 @@ class BugCard(QGroupBox):
     """The bug Claude reported for this step, editable. Claude's original is kept on the first edit."""
 
     saved = Signal()
+    export_requested = Signal()  # the bug shown is saved
 
     def __init__(self, db, parent=None) -> None:
         super().__init__("Bug report", parent)
@@ -122,6 +124,10 @@ class BugCard(QGroupBox):
         self.edited_note.setWordWrap(True)
         self.save_button = QPushButton("Save bug")
         icons.set_icon(self.save_button, "check")
+        self.export_button = QPushButton("Export to TFS…")
+        icons.set_icon(self.export_button, "arrow-up")
+        self.tfs_link = QLabel()
+        self.tfs_link.linkActivated.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
         self.revert_button = QPushButton("Use Claude's version")
         icons.set_icon(self.revert_button, "rotate-ccw")
 
@@ -143,6 +149,12 @@ class BugCard(QGroupBox):
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addLayout(buttons)
+        tfs_row = QHBoxLayout()
+        tfs_row.addWidget(self.tfs_link, 1)
+        tfs_row.addWidget(self.export_button)
+        layout.addLayout(tfs_row)
+        self.show_tfs(False)
+        self.export_button.clicked.connect(self._export)
         self.save_button.clicked.connect(self.save)
         self.revert_button.clicked.connect(self.revert)
         self.set_bug(None)
@@ -166,6 +178,27 @@ class BugCard(QGroupBox):
         self.expected.setPlainText(expected)
         self.actual.setPlainText(actual)
         self.report.setPlainText(report)
+
+    def show_tfs(self, connected: bool, tfs_id: int | None = None, url: str = "") -> None:
+        """The export button, and the TFS bug this one became."""
+        self.export_button.setVisible(connected)
+        self.tfs_link.setVisible(tfs_id is not None)
+        self.tfs_link.setText(f'<a href="{escape(url)}">TFS bug {tfs_id}</a>' if tfs_id is not None else "")
+
+    def _export(self) -> None:
+        """Export what the fields show: unsaved changes are saved first."""
+        bug = self.bug
+        if bug is None:
+            return
+        try:
+            shown = self.edit().cleaned()
+        except ValueError as exc:
+            QMessageBox.information(self, "Bug report", str(exc))
+            return
+        saved = sc.BugEdit(*(getattr(bug, f) for f in sc.BUG_FIELDS)).cleaned()
+        if shown != saved:
+            self.save()
+        self.export_requested.emit()
 
     def edit(self) -> sc.BugEdit:
         return sc.BugEdit(self.title.text(), self.severity.currentText(), self.priority.currentData(),

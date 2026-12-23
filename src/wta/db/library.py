@@ -21,12 +21,14 @@ class ItemInput:
     scenario: ScenarioInput | None = None
     page: SmokePageInput | None = None
     source: str = ""
+    designer_case_id: int | None = None  # only used when the item is made
 
     def cleaned(self) -> "ItemInput":
         if (self.scenario is None) == (self.page is None):
             raise ValueError("A library item is either a scenario or a smoke page.")
         return ItemInput(self.scenario.cleaned() if self.scenario else None,
-                         self.page.cleaned() if self.page else None, self.source.strip()[:300])
+                         self.page.cleaned() if self.page else None, self.source.strip()[:300],
+                         self.designer_case_id)
 
 
 def fill(item: LibraryItem, data: ItemInput) -> None:
@@ -47,7 +49,7 @@ def add_items(db: Database, items: list[ItemInput]) -> list[LibraryItem]:
     rows = []
     with db.Session.begin() as orm:
         for data in cleaned:
-            row = LibraryItem(source=data.source)
+            row = LibraryItem(source=data.source, designer_case_id=data.designer_case_id)
             fill(row, data)
             orm.add(row)
             rows.append(row)
@@ -104,7 +106,7 @@ def save_scenario(db: Database, scenario_id: int) -> tuple[LibraryItem, bool]:
         row = orm.get(LibraryItem, scenario.template_id) if scenario.template_id is not None else None
         created = row is None
         if created:
-            row = LibraryItem(tfs_bug_id=scenario.tfs_bug_id)
+            row = LibraryItem(tfs_bug_id=scenario.tfs_bug_id, designer_case_id=scenario.designer_case_id)
             orm.add(row)
         fill(row, data)
         orm.flush()
@@ -118,7 +120,7 @@ def add_one(orm, session_id: int, batch: int, item: LibraryItem) -> Scenario:
     Raises BatchFullError."""
     scenario = Scenario(session_id=session_id, batch_number=batch, kind=item.kind, name=item.name,
                         position=_next_position(orm, session_id, batch, item.kind), template_id=item.id,
-                        tfs_bug_id=item.tfs_bug_id)
+                        tfs_bug_id=item.tfs_bug_id, designer_case_id=item.designer_case_id)
     if item.kind == ScenarioKind.SMOKE:
         scenario.goal = f"Smoke test of {item.url}"
         scenario.smoke_page = SmokePage(page_name=item.name, url=item.url, how_to_reach=item.how_to_reach,

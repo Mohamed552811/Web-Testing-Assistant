@@ -52,12 +52,12 @@ class CaseResult:
 # --- one test case as TFS fields --------------------------------------------------------------------
 
 
-def _clean(text) -> str:
+def clean(text) -> str:
     return _CONTROL.sub("", str(text)).strip()
 
 
-def _html(text: str) -> str:
-    return escape(_clean(text), quote=False).replace("\n", "<br/>")
+def html_text(text: str) -> str:
+    return escape(clean(text), quote=False).replace("\n", "<br/>")
 
 
 def title_key(title: str) -> str:
@@ -70,16 +70,16 @@ def action_steps(case: dict) -> list[tuple[str, str]]:
     steps: list[tuple[str, list[str]]] = []
     for step in case.get("steps") or []:
         if isinstance(step, dict):
-            steps.append((_clean(step.get("action", "")), [_clean(step.get("expected") or "")]))
+            steps.append((clean(step.get("action", "")), [clean(step.get("expected") or "")]))
             continue
-        text = _clean(step)
+        text = clean(step)
         if text.startswith(ASSERT_PREFIX) and steps:
             steps[-1][1].append(text)
         elif text:
             steps.append((text, []))
     pairs = [(action, "\n".join(_without_prefix(e) for e in expected if e)) for action, expected in steps]
     pairs = [(a, e) for a, e in pairs if a or e]
-    final = _clean(case.get("expected_result") or "")
+    final = clean(case.get("expected_result") or "")
     if final and pairs and not pairs[-1][1]:
         pairs[-1] = (pairs[-1][0], final)
     return pairs or ([("", final)] if final else [])
@@ -93,7 +93,7 @@ def _without_prefix(text: str) -> str:
 def steps_xml(pairs: list[tuple[str, str]]) -> str:
     """The format of Microsoft.VSTS.TCM.Steps: HTML, escaped inside XML; step ids start at 2."""
     def part(text: str) -> str:
-        return f'<parameterizedString isformatted="true">{escape(f"<P>{_html(text)}</P>", quote=False)}' \
+        return f'<parameterizedString isformatted="true">{escape(f"<P>{html_text(text)}</P>", quote=False)}' \
                "</parameterizedString>"
 
     steps = "".join(f'<step id="{n}" type="{"ValidateStep" if expected else "ActionStep"}">'
@@ -106,26 +106,26 @@ def case_fields(case: dict) -> dict:
     parts = []
     if case.get("preconditions"):
         parts.append("<p><b>Preconditions</b></p><ul>"
-                     + "".join(f"<li>{_html(p)}</li>" for p in case["preconditions"]) + "</ul>")
+                     + "".join(f"<li>{html_text(p)}</li>" for p in case["preconditions"]) + "</ul>")
     if case.get("expected_result"):
-        parts.append(f"<p><b>Expected result</b><br/>{_html(case['expected_result'])}</p>")
-    notes = [f"{label}: {_html(case[key])}" for key, label in (("id", "Test case"), ("source_reference", "Source"))
+        parts.append(f"<p><b>Expected result</b><br/>{html_text(case['expected_result'])}</p>")
+    notes = [f"{label}: {html_text(case[key])}" for key, label in (("id", "Test case"), ("source_reference", "Source"))
              if case.get(key)]
     if notes:
         parts.append(f"<p>{' · '.join(notes)}</p>")
-    fields = {TITLE: " ".join(_clean(case.get("title", "")).split())[:MAX_TITLE], DESCRIPTION: "".join(parts),
+    fields = {TITLE: " ".join(clean(case.get("title", "")).split())[:MAX_TITLE], DESCRIPTION: "".join(parts),
               STEPS: steps_xml(action_steps(case))}
     priority = _PRIORITIES.get(str(case.get("priority", "")).lower())
     if priority:
         fields[PRIORITY] = priority
-    tags = _split_tags("; ".join(map(str, case.get("tags") or [])))
+    tags = split_tags("; ".join(map(str, case.get("tags") or [])))
     if tags:
         fields[TAGS] = "; ".join(tags)
     return fields
 
 
-def _split_tags(text: str) -> list[str]:
-    return list(dict.fromkeys(t.strip() for t in re.split("[;,]", _clean(text or "")) if t.strip()))
+def split_tags(text: str) -> list[str]:
+    return list(dict.fromkeys(t.strip() for t in re.split("[;,]", clean(text or "")) if t.strip()))
 
 
 # --- talking to the server --------------------------------------------------------------------------
@@ -153,7 +153,7 @@ def paths(client: TfsClient) -> tuple[list[str], list[str]]:
     return found["area"], found["iteration"]
 
 
-def _related(item: dict, kind: str) -> dict[int, int]:
+def related(item: dict, kind: str) -> dict[int, int]:
     """{work item ID: position in the item's relations} for one link type."""
     ids = {}
     for position, relation in enumerate(item.get("relations") or ()):
@@ -166,7 +166,7 @@ def _related(item: dict, kind: str) -> dict[int, int]:
 def cases_under(client: TfsClient, parent_id: int) -> dict[str, int]:
     """{title: ID} of the test cases already linked to a backlog item."""
     parent = client.call("GET", f"/wit/workitems/{parent_id}", query={"$expand": "relations"})
-    ids = sorted(_related(parent, TESTED_BY))
+    ids = sorted(related(parent, TESTED_BY))
     titles: dict[str, int] = {}
     for start in range(0, len(ids), MAX_IDS):
         answer = client.call("GET", "/wit/workitems", in_project=False, query={
@@ -224,11 +224,11 @@ def export_case(client: TfsClient, kind: str, item: CaseItem, area: str, iterati
                           "This backlog item already has a test case with this title in TFS." if theirs
                           else "It was changed in TFS since the last export.")
     sent = _digest(item.fields, sorted(item.fields))
-    links = _related(current, TESTS)
+    links = related(current, TESTS)
     if item.parent_id in links and not theirs and not changed and sent == item.sent:
         return CaseResult(item.row_id, UNCHANGED, tfs_id, "", sent, item.seen)
     fields = dict(item.fields)
-    tags = _split_tags(f"{values.get(TAGS) or ''}; {fields.get(TAGS, '')}")  # keep the tags added in TFS
+    tags = split_tags(f"{values.get(TAGS) or ''}; {fields.get(TAGS, '')}")  # keep the tags added in TFS
     if tags:
         fields[TAGS] = "; ".join(tags)
     patch = [{"op": "test", "path": "/rev", "value": current["rev"]}]  # refused when somebody saves meanwhile

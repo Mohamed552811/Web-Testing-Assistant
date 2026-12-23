@@ -1,6 +1,7 @@
 """The Test Case Design workspace for one workbook: pick a backlog (sheet, search, list), check what will be
 sent, generate, then edit the test cases and answer the open questions (spec 3.4, 3.5, 8.1)."""
 
+from dataclasses import replace
 from collections.abc import Callable
 from pathlib import Path
 
@@ -550,7 +551,8 @@ class DesignerWorkspace(QWidget):
             return
         if kind == SCENARIOS:
             source = f"{self.view.file_name} ({self.view.version_label})"
-            items = library.add_items(self.db, [handoff.scenario_input(c.data, source) for c in cases])
+            items = library.add_items(self.db, [replace(handoff.scenario_input(c.data, source),
+                                                          designer_case_id=c.row_id) for c in cases])
             # Each scenario carries its backlog's screenshots, so Claude sees the same screens during the run.
             screenshots: dict[int, list] = {}
             for item, case in zip(items, cases):

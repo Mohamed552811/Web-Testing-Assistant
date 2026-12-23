@@ -84,3 +84,22 @@ class TfsBugComment(Base):
     scenario_id: Mapped[int | None] = mapped_column(ForeignKey("scenario.id", ondelete="SET NULL"))
     verdict: Mapped[str] = mapped_column(String(20))
     commented_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class TfsExportedBug(Base):
+    """A bug that was exported. Kept when its step goes, so that no other bug takes the same work item."""
+
+    __tablename__ = "tfs_exported_bug"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    collection_url: Mapped[str] = mapped_column(Text)
+    project: Mapped[str] = mapped_column(String(200))
+    tfs_id: Mapped[int] = mapped_column(Integer)
+    step_id: Mapped[int | None] = mapped_column(ForeignKey("step.id", ondelete="SET NULL"))
+    title: Mapped[str] = mapped_column(Text, default="")
+    source_title: Mapped[str] = mapped_column(Text, default="")  # Claude's wording, to notice another bug after a re-run
+    sent: Mapped[str] = mapped_column(String(64), default="")
+    seen: Mapped[str] = mapped_column(String(64), default="")
+    exported_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("collection_url", "tfs_id", name="uq_tfs_exported_bug"),)

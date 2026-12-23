@@ -24,6 +24,8 @@ class FakeTfs:
         self.saved = 0  # writes without validateOnly
         self.items: dict[int, dict] = {}  # what was created: id -> rev, kind, fields, relations
         self.files: dict[str, bytes] = {}  # attachments: ID -> content
+        self.bug_fields = ["Microsoft.VSTS.TCM.ReproSteps", "Microsoft.VSTS.TCM.SystemInfo",
+                           "Microsoft.VSTS.Common.Severity", "Microsoft.VSTS.Common.Priority"]
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -118,7 +120,10 @@ class FakeTfs:
             return 200, {"workItemRelations": [{"target": {"id": i}} for i in self.items]}
         if method == "POST" and route == "wiql" and "IN GROUP" in body["query"]:
             return 200, {"workItems": [{"id": i} for i, item in self.items.items()
-                                       if item["fields"]["System.WorkItemType"] == "Bug"][:int(query["$top"])]}
+                                       if item["fields"]["System.WorkItemType"] == "Bug"
+                                       and ("[System.Title] = " not in body["query"] or "[System.Title] = '" + item[
+                                           "fields"]["System.Title"].replace("'", "''") + "'" in body["query"])
+                                       ][:int(query["$top"])]}
         if method == "POST" and route == "wiql":
             return 200, {"workItems": [{"id": 21 if "'Bug'" in body["query"] else 11}]}
         if method != "GET":
@@ -154,7 +159,8 @@ class FakeTfs:
                  "workItemTypes": [{"name": "Product Backlog Item"}]},
                 {"referenceName": "Microsoft.BugCategory", "workItemTypes": [{"name": "Bug"}]},
                 {"referenceName": "Microsoft.TestCaseCategory", "workItemTypes": [{"name": "Test Case"}]}],
-            "workitemtypes/Bug/fields": [{"referenceName": "System.Title", "alwaysRequired": True}],
+            "workitemtypes/Bug/fields": [{"referenceName": "System.Title", "alwaysRequired": True},
+                                         *({"referenceName": name} for name in self.bug_fields)],
             "workitemtypes/Test Case/fields": [{"referenceName": "System.Title", "alwaysRequired": True},
                                                {"referenceName": "System.Tags", "alwaysRequired": False}],
             "classificationnodes": [{"structureType": "area", "name": PROJECT,
@@ -185,6 +191,8 @@ class FakeTfs:
                 if path != "/rev" or value != item["rev"]:
                     return 412, {"message": "The work item was changed by someone else."}
             elif path == "/relations/-":
+                if value["rel"] == "AttachedFile":  # the server adds the name from the upload
+                    value = {**value, "attributes": {**value["attributes"], "name": value["url"].split("fileName=")[1]}}
                 item["relations"].append(value)
             elif step["op"] == "remove":
                 del item["relations"][int(path.rsplit("/", 1)[1])]

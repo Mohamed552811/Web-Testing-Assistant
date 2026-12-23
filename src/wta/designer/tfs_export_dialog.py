@@ -81,7 +81,7 @@ class _Worker(QObject):
         self._run(work)
 
 
-def _path_combo(name: str) -> QComboBox:
+def path_combo(name: str) -> QComboBox:
     combo = QComboBox(editable=True, enabled=False)
     combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
     combo.completer().setFilterMode(Qt.MatchFlag.MatchContains)  # projects can have hundreds of paths
@@ -108,8 +108,8 @@ class TfsExportDialog(QDialog):
         target = QLabel(f"{self.connection.project} · {self.connection.collection_url}")
         target.setTextFormat(Qt.TextFormat.PlainText)
         target.setWordWrap(True)
-        self.area = _path_combo("Area path")
-        self.iteration = _path_combo("Iteration path")
+        self.area = path_combo("Area path")
+        self.iteration = path_combo("Iteration path")
         form = QFormLayout()
         form.addRow("Project", target)
         form.addRow("Area path", self.area)
