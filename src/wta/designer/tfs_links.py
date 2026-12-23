@@ -16,10 +16,10 @@ from wta.tfs.client import VERSIONS, TfsClient, TfsError
 from wta.tfs.credentials import CredentialError, TokenVault
 
 
-class _Worker(QObject):
-    done = Signal(object, object, str)  # connection key, links (or None), error
+class LookupWorker(QObject):
+    done = Signal(object, object, str)  # key, links (or None), error
 
-    def start(self, key: tuple[str, str], client: TfsClient, backlogs: list[Backlog]) -> None:
+    def start(self, key: object, client: TfsClient, backlogs: list[Backlog]) -> None:
         def work() -> None:
             links, error = None, ""
             try:
@@ -62,7 +62,7 @@ class TfsLinksBar(QWidget):
         layout.addWidget(self.label)
         layout.addWidget(self.refresh_button)
 
-        self.worker = _Worker()
+        self.worker = LookupWorker()
         self.worker.done.connect(self._found)
         self.hide()
 
@@ -83,21 +83,27 @@ class TfsLinksBar(QWidget):
         link = self.links.get(backlog_id)
         return item_url(self.connection.collection_url, link) if link and link.tfs_id and self.connection else ""
 
-    def refresh(self) -> None:
-        if self.connection is None or self.busy or not self.backlogs:
-            return
-        self.error = ""
+    def client(self) -> tuple[TfsClient | None, str]:
+        """A client for the saved connection, or None and why there is none."""
+        if self.connection is None:
+            return None, "There is no TFS connection."
         try:
             token = self.vault.load(self.connection.collection_url)
         except CredentialError as error:
-            token, self.error = None, str(error)
+            return None, str(error)
         if not token:
-            self.error = self.error or "No saved token. Open Tools → TFS connection and paste one."
+            return None, "No saved token. Open Tools → TFS connection and paste one."
+        return TfsClient(*self._key(), token, self.connection.api_version or VERSIONS[-1]), ""
+
+    def refresh(self) -> None:
+        if self.connection is None or self.busy or not self.backlogs:
+            return
+        client, self.error = self.client()
+        if client is None:
             self._show()
             return
         self.busy = True
         self._show()
-        client = TfsClient(*self._key(), token, self.connection.api_version or VERSIONS[-1])
         self.worker.start(self._key(), client, self.backlogs)
 
     def _found(self, key: tuple[str, str], links: list[BacklogLink] | None, error: str) -> None:

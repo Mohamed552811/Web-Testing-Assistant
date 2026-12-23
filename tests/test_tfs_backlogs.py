@@ -16,12 +16,16 @@ except ImportError:  # run as tests.<module>
     from tests.test_designer_workspace import Fixture
     from tests.test_tfs_connection import MemoryVault
 
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QStyleOptionViewItem
 from sqlalchemy import select
 
 from wta.db import tfs as store
 from wta.db import workbooks as wb
 from wta.db.tfs_models import TfsBacklog
 from wta.designer import backlog_panel
+from wta.designer.tfs_id_dialog import TfsIdDialog
 from wta.designer.workspace import ALL_SHEETS, DesignerWorkspace
 from wta.tfs.backlogs import Backlog, lookup
 from wta.tfs.client import TfsClient, TfsError
@@ -183,22 +187,80 @@ class WorkspaceTests(Fixture):
         self.connect("Other Project")
         self.assertEqual({}, store.backlog_links(self.db, login))
 
-    def test_typing_an_id_asks_tfs_for_it(self):
+    def dialog(self, backlog):
+        dialog = TfsIdDialog(self.workspace.tfs_links, wb.load_backlog(self.db, backlog.id))
+        self.addCleanup(dialog.deleteLater)
+        return dialog
+
+    def save(self, dialog, text=None):
+        if text is not None:
+            dialog.edit.setText(text)
+            dialog.edit.textEdited.emit(text)
+        dialog.save_button.click()
+        end = time.monotonic() + 15
+        while not dialog.save_button.isEnabled() and dialog.result() == 0 and time.monotonic() < end:
+            app.processEvents()
+            time.sleep(0.005)
+
+    def test_the_dialog_shows_the_id_and_save_checks_it(self):
         self.connect()
         self.open()
-        panel = self.workspace.backlog_panel
-        backlog = self.extra.backlogs[0]
-        self.workspace.select_backlog(backlog.id)
-        with mock.patch.object(backlog_panel.QInputDialog, "getText", return_value=("5", True)):
-            panel.tfs_id_button.click()
-        self.wait()
-        self.assertIn("TFS 5: Item 5", panel.tfs_label.text())
-        self.assertEqual(5, wb.load_backlog(self.db, backlog.id).tfs_id)
-        with mock.patch.object(backlog_panel.QInputDialog, "getText", return_value=("abc", True)), \
-                mock.patch.object(backlog_panel.QMessageBox, "warning") as warned:
-            panel.tfs_id_button.click()
-        warned.assert_called_once()
-        self.assertEqual(5, wb.load_backlog(self.db, backlog.id).tfs_id)
+        login, other = self.main.backlogs[0], self.extra.backlogs[0]
+        self.assertEqual("1", self.dialog(login).edit.text())
+        dialog = self.dialog(other)
+        self.assertEqual("", dialog.edit.text())
+        self.save(dialog, "abc")
+        self.assertIn("is a number", dialog.message.text())
+        self.save(dialog, "99")
+        self.assertIn("no work item 99", dialog.message.text())
+        self.assertEqual("Save anyway", dialog.save_button.text())
+        self.assertIsNone(wb.load_backlog(self.db, other.id).tfs_id)
+        self.save(dialog, "1")  # typing again means checking again
+        self.assertIn("title is very different", dialog.message.text())
+        self.save(dialog)
+        self.assertEqual((TfsIdDialog.DialogCode.Accepted, 1),
+                         (dialog.result(), wb.load_backlog(self.db, other.id).tfs_id))
+
+    def test_a_fitting_id_is_saved_at_once_and_an_empty_field_goes_back_to_the_workbook(self):
+        self.connect()
+        self.open()
+        orders = wb.load_backlog(self.db, self.orders.id)
+        dialog = self.dialog(orders)
+        dialog.backlog.title = "Login"
+        self.save(dialog, "1")
+        self.assertEqual((TfsIdDialog.DialogCode.Accepted, "Login page"), (dialog.result(), dialog.saved.title))
+        self.assertEqual(1, wb.load_backlog(self.db, orders.id).tfs_id)
+        self.save(self.dialog(orders), "")
+        self.assertEqual(7, wb.load_backlog(self.db, orders.id).tfs_id)
+
+    def test_an_id_can_be_saved_when_tfs_cannot_be_reached(self):
+        self.connect()
+        self.open()
+        self.server.close()
+        dialog = self.dialog(self.extra.backlogs[0])
+        self.save(dialog, "5")
+        self.assertIn("could not be asked", dialog.message.text())
+        self.save(dialog)
+        self.assertEqual(5, wb.load_backlog(self.db, self.extra.backlogs[0].id).tfs_id)
+
+    def test_clicking_the_pencil_beside_a_backlog(self):
+        self.connect()
+        self.workspace.resize(1200, 800)
+        self.workspace.show()
+        self.open()
+        app.processEvents()
+        view = self.workspace.backlogs
+        index = view.model().index(1, 0)
+        option = QStyleOptionViewItem()
+        view.initViewItemOption(option)
+        option.rect = view.visualRect(index)
+        spot = self.workspace.edit_icons.icon_rect(option, index)
+        self.assertGreater(spot.left(), option.rect.center().x())
+        with mock.patch.object(self.workspace, "edit_tfs_id") as edit:
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=option.rect.topLeft() + QPoint(5, 5))
+            edit.assert_not_called()
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=spot.center())
+        edit.assert_called_once_with(self.orders.id)
 
     def test_results_of_1_3_3_are_asked_again(self):
         """That version looked up the backlog number; its rows have no asked_id."""

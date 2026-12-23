@@ -147,6 +147,7 @@ def import_workbook(db: Database, path: Path | str) -> ImportResult:
         reusable = {}
         if previous is not None:
             workbook.changes = _changes(orm, previous.id, workbook.id)
+            _keep_typed_tfs_ids(orm, previous.id, workbook.id)
             names = {s.name for s in analysis.sheets}
             detected = {s.name: s.mapping.tfs_id_col for s in analysis.sheets}
             for s in previous.sheets:
@@ -205,6 +206,19 @@ def _keyed_hashes(orm, workbook_id: int) -> dict[str, str]:
         .join(BacklogItem, BacklogItem.sheet_id == Sheet.id).where(Sheet.workbook_id == workbook_id)
     )
     return {f"{name}|{number}|{occurrence}": digest for name, number, occurrence, digest in rows}
+
+
+def _keep_typed_tfs_ids(orm, previous_id: int, workbook_id: int) -> None:
+    """A typed ID follows its backlog to the new version, unless the new version has an ID itself."""
+    def items(book_id: int) -> dict[tuple[str, str, int], BacklogItem]:
+        rows = orm.execute(select(Sheet.name, BacklogItem).join(BacklogItem, BacklogItem.sheet_id == Sheet.id)
+                           .where(Sheet.workbook_id == book_id))
+        return {(name, item.number.lower(), item.occurrence): item for name, item in rows}
+
+    before = items(previous_id)
+    for key, item in items(workbook_id).items():
+        if key in before and item.tfs_id is None:
+            item.tfs_id_manual = before[key].tfs_id_manual
 
 
 def _changes(orm, previous_id: int, workbook_id: int) -> dict:

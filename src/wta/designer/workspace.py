@@ -39,6 +39,7 @@ from wta.designer.history_dialog import HistoryDialog
 from wta.designer.questions_panel import QuestionsPanel
 from wta.designer.results_panel import ResultsPanel
 from wta.designer.search import find
+from wta.designer.tfs_id_dialog import EditIconDelegate, TfsIdDialog
 from wta.designer.tfs_links import TfsLinksBar
 from wta.tfs.backlogs import Backlog
 
@@ -100,6 +101,8 @@ class DesignerWorkspace(QWidget):
         self.backlogs.setAccessibleName("Backlogs")
         self.backlogs.setWordWrap(True)
         self.backlogs.setSpacing(3)
+        self.edit_icons = EditIconDelegate("Add or edit the TFS ID", self.backlogs)
+        self.backlogs.setItemDelegate(self.edit_icons)
         picker = QWidget()
         left = QVBoxLayout(picker)
         left.setContentsMargins(0, 0, 0, 0)
@@ -140,7 +143,9 @@ class DesignerWorkspace(QWidget):
         self.export_button.clicked.connect(self.export)
         if db is not None:
             self.tfs_links.updated.connect(self._show_tfs_links)
-            self.backlog_panel.tfs_id_changed.connect(self._tfs_id_changed)
+            self.edit_icons.clicked.connect(
+                lambda index: self.edit_tfs_id(index.data(Qt.ItemDataRole.UserRole)[0]))
+            self.backlog_panel.edit_tfs_id_requested.connect(lambda: self.edit_tfs_id(self.current_backlog_id()))
             self.backlog_panel.history_requested.connect(self.show_history)
             self.results_panel.handoff_requested.connect(self.hand_off)
             self.results_panel.changed.connect(self._update_generation_state)
@@ -179,15 +184,24 @@ class DesignerWorkspace(QWidget):
             self.tfs_links.set_backlogs([Backlog(b.id, b.tfs_id, b.title) for s in self.view.sheets
                                          for b in s.backlogs])
 
-    def _tfs_id_changed(self) -> None:
-        self.view = wb.load_workbook(self.db, self.workbook_id)
-        self.load_tfs_links()
+    def edit_tfs_id(self, backlog_id: int | None) -> None:
+        if backlog_id is None:
+            return
+        dialog = TfsIdDialog(self.tfs_links, wb.load_backlog(self.db, backlog_id), self)
+        if dialog.exec() == TfsIdDialog.DialogCode.Accepted:
+            self.view = wb.load_workbook(self.db, self.workbook_id)
+            self.load_tfs_links()
+            found = f": {dialog.saved.tfs_id} · {dialog.saved.title}" if dialog.saved else "."
+            snackbar.show(self, f"TFS ID saved{found}")
+        dialog.deleteLater()
 
     def _show_tfs_links(self) -> None:
+        self.edit_icons.enabled = self.tfs_links.connection is not None
         # Only the texts change: refilling the list would reload the panels and lose what is being typed.
         for row in range(self.backlogs.count()):
             item = self.backlogs.item(row)
             item.setText(self._backlog_text(*item.data(Qt.ItemDataRole.UserRole)))
+        self.backlogs.scheduleDelayedItemsLayout()  # the texts and the pencil change the rows' heights
         self._show_tfs_item(self.current_backlog_id())
 
     def _show_tfs_item(self, backlog_id: int | None) -> None:

@@ -145,6 +145,13 @@ class WorkbookStoreTests(unittest.TestCase):
         wb.set_manual_tfs_id(self.db, rebuilt.backlogs[2].id, None)
         self.assertEqual([i[2] for i in self.ids(view)], [324702, 324703, None])
 
+    def test_a_typed_tfs_id_follows_to_the_next_version(self):
+        first = wb.load_workbook(self.db, wb.import_workbook(self.db, self.write("B v1.xlsx", sheet())).workbook_id)
+        wb.set_manual_tfs_id(self.db, first.sheets[0].backlogs[1].id, 400000)
+        second = wb.import_workbook(self.db, self.write("B v2.xlsx", sheet(title_two="Log out")))
+        ids = [b.tfs_id for b in wb.load_workbook(self.db, second.workbook_id).sheets[0].backlogs]
+        self.assertEqual(ids, [None, 400000, None])
+
     def test_pictures_are_many_to_many(self):
         result = wb.import_workbook(self.db, self.write("B.xlsx", sheet()))
         view = wb.load_workbook(self.db, result.workbook_id)

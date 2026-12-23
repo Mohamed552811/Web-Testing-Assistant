@@ -29,7 +29,6 @@ from wta import icons, snackbar
 from wta.db import Database
 from wta.db import designer_content as content
 from wta.db import workbooks as wb
-from wta.designer.layout import tfs_id_of
 from wta.designer.search import content_problem
 from wta.tfs.backlogs import BacklogLink
 
@@ -80,7 +79,7 @@ class BacklogPanel(QWidget):
     generate_requested = Signal()
     history_requested = Signal()
     cancel_requested = Signal()
-    tfs_id_changed = Signal()
+    edit_tfs_id_requested = Signal()
 
     def __init__(self, db: Database, parent=None) -> None:
         super().__init__(parent)
@@ -103,11 +102,11 @@ class BacklogPanel(QWidget):
         self.tfs_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.tfs_url)))
         tfs_row = QHBoxLayout()
         tfs_row.addWidget(self.tfs_label, 1)
-        self.tfs_id_button = QPushButton("Set TFS ID…")
+        self.tfs_id_button = QPushButton("Edit TFS ID…")
         self.tfs_id_button.setToolTip("Type the work item ID of this backlog, when the workbook has none or a "
                                       "wrong one.")
         icons.set_icon(self.tfs_id_button, "pencil")
-        self.tfs_id_button.clicked.connect(self.edit_tfs_id)
+        self.tfs_id_button.clicked.connect(self.edit_tfs_id_requested)
         tfs_row.addWidget(self.tfs_button)
         tfs_row.addWidget(self.tfs_id_button)
         self.show_tfs(None, "")
@@ -253,24 +252,6 @@ class BacklogPanel(QWidget):
         self.tfs_label.setVisible(link is not None)
         self.tfs_button.setVisible(bool(url))
         self.tfs_id_button.setVisible(connected and self.backlog is not None)
-
-    def edit_tfs_id(self) -> None:
-        b = self.backlog
-        if b is None:
-            return
-        hint = f"The workbook has {b.sheet_tfs_id}." if b.sheet_tfs_id else "The workbook has none for this backlog."
-        text, ok = QInputDialog.getText(self, "TFS ID", f"Work item ID of backlog #{b.number} in TFS.\n{hint} "
-                                        "Leave empty to use the workbook's.", text=str(b.tfs_id or ""))
-        if not ok:
-            return
-        tfs_id = tfs_id_of(text)
-        if text.strip() and tfs_id is None:
-            QMessageBox.warning(self, "TFS ID", "A TFS ID is a number, for example 324717.")
-            return
-        wb.set_manual_tfs_id(self.db, b.id, tfs_id if tfs_id != b.sheet_tfs_id else None)
-        self.backlog = wb.load_backlog(self.db, b.id)
-        self.tfs_id_changed.emit()
-        snackbar.show(self, "TFS ID saved.")
 
     def refresh(self) -> None:
         """Reload pictures, notes and context of the shown backlog."""
