@@ -140,6 +140,7 @@ class DesignerWorkspace(QWidget):
         self.export_button.clicked.connect(self.export)
         if db is not None:
             self.tfs_links.updated.connect(self._show_tfs_links)
+            self.backlog_panel.tfs_id_changed.connect(self._tfs_id_changed)
             self.backlog_panel.history_requested.connect(self.show_history)
             self.results_panel.handoff_requested.connect(self.hand_off)
             self.results_panel.changed.connect(self._update_generation_state)
@@ -175,8 +176,12 @@ class DesignerWorkspace(QWidget):
     def load_tfs_links(self) -> None:
         """Also called when the TFS connection was changed."""
         if self.view is not None:
-            self.tfs_links.set_backlogs([Backlog(b.id, b.number, b.title) for s in self.view.sheets
+            self.tfs_links.set_backlogs([Backlog(b.id, b.tfs_id, b.title) for s in self.view.sheets
                                          for b in s.backlogs])
+
+    def _tfs_id_changed(self) -> None:
+        self.view = wb.load_workbook(self.db, self.workbook_id)
+        self.load_tfs_links()
 
     def _show_tfs_links(self) -> None:
         # Only the texts change: refilling the list would reload the panels and lose what is being typed.
@@ -187,7 +192,8 @@ class DesignerWorkspace(QWidget):
 
     def _show_tfs_item(self, backlog_id: int | None) -> None:
         link = self.tfs_links.links.get(backlog_id)
-        self.backlog_panel.show_tfs(link, self.tfs_links.url(backlog_id) if link else "")
+        self.backlog_panel.show_tfs(link, self.tfs_links.url(backlog_id) if link else "",
+                                    self.tfs_links.connection is not None)
 
     def _scope(self) -> int | None:
         data = self.sheet_combo.currentData()
@@ -234,7 +240,7 @@ class DesignerWorkspace(QWidget):
         tfs = ""
         if link:  # on its own line: the list is narrow
             tfs = f"\nTFS: {link.state}" if not link.problem else \
-                "\n⚠ check TFS link" if link.tfs_id else "\n⚠ not in TFS"
+                "\n⚠ check TFS link" if link.tfs_id else "\n⚠ not in TFS" if link.asked_id else "\n⚠ no TFS ID"
         return (f"{prefix}#{b.number}{repeat}  {b.title}\n{len(b.text_blocks)} text · {len(b.images)} picture(s)"
                 + (f" · ⚠ {', '.join(flags)}" if flags else "") + tfs)
 

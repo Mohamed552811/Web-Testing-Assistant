@@ -49,6 +49,9 @@ class MappingDialog(QDialog):
         self.title_edit = QLineEdit(placeholderText="empty = first text right of the number")
         self.description_edit = QLineEdit(placeholderText="e.g. D, E (empty = every text column)")
         self.status_edit = QLineEdit(placeholderText="empty = none (the status is never used)")
+        self.tfs_edit = QLineEdit(placeholderText="e.g. B (empty = the sheet has no TFS IDs)")
+        self.tfs_edit.setToolTip("The column with each backlog's work item ID in TFS, on the same row as its "
+                                 "number. If the backlog number is the TFS ID, enter the same column.")
         self.header_spin = QSpinBox(minimum=0, maximum=MAX_ROW, specialValueText="none")
         self.first_spin = QSpinBox(minimum=0, maximum=MAX_ROW, specialValueText="start of sheet")
         self.last_spin = QSpinBox(minimum=0, maximum=MAX_ROW, specialValueText="end of sheet")
@@ -66,6 +69,7 @@ class MappingDialog(QDialog):
         form.addRow("Sheet", self.sheet_combo)
         form.addRow("Layout", self.layout_combo)
         form.addRow("Backlog number column", self.number_edit)
+        form.addRow("TFS ID column", self.tfs_edit)
         form.addRow("Title column", self.title_edit)
         form.addRow("Description columns", self.description_edit)
         form.addRow("Status column", self.status_edit)
@@ -113,6 +117,7 @@ class MappingDialog(QDialog):
         self.title_edit.setText(_letters(mapping.title_col))
         self.description_edit.setText(", ".join(col_letters(c) for c in mapping.description_cols or []))
         self.status_edit.setText(_letters(mapping.status_col))
+        self.tfs_edit.setText(_letters(mapping.tfs_id_col))
         self.header_spin.setValue(mapping.header_row or 0)
         self.first_spin.setValue(mapping.first_row or 0)
         self.last_spin.setValue(mapping.last_row or 0)
@@ -128,6 +133,7 @@ class MappingDialog(QDialog):
             title = col_number(self.title_edit.text()) if self.title_edit.text().strip() else None
             status = col_number(self.status_edit.text()) if self.status_edit.text().strip() else None
             description = _columns(self.description_edit.text()) or None
+            tfs = col_number(self.tfs_edit.text()) if self.tfs_edit.text().strip() else None
         except ValueError:
             raise ValueError("Columns must be letters, for example C or D, E.") from None
         if not number:
@@ -139,7 +145,7 @@ class MappingDialog(QDialog):
         if first and last and last < first:
             raise ValueError("The last row is before the first row.")
         return Mapping(TABLE if table else BLOCK, number, title, description, status,
-                       self.header_spin.value() if table else None, first, last)
+                       self.header_spin.value() if table else None, first, last, tfs)
 
     def product_context(self) -> str:
         return self.context_edit.toPlainText().strip()

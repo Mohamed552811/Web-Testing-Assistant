@@ -519,7 +519,16 @@ class MainWindow(QMainWindow):
             if answer == QMessageBox.StandardButton.Yes:
                 self.edit_workbook_mapping(result.workbook_id, doubtful[0].id)
 
+    def _fill_tfs_ids(self, workbook_id: int) -> None:
+        """Once per workbook uploaded before 1.3.4: reads the stored file, which can take some seconds."""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            workbook_store.fill_tfs_ids(self.db, workbook_id)
+        finally:
+            QApplication.restoreOverrideCursor()
+
     def edit_workbook_mapping(self, workbook_id: int, sheet_id: int | None = None) -> None:
+        self._fill_tfs_ids(workbook_id)
         view = workbook_store.load_workbook(self.db, workbook_id)
         if not view.sheets:
             return
@@ -551,6 +560,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Open workspace", str(exc))
             self._refresh_workbooks()
             return
+        self._fill_tfs_ids(workbook_id)
         self.designer_workspace.set_workbook(workbook_id, f"{view.file_name} ({view.version_label})")
         self.pages.setCurrentWidget(self.designer_workspace)
 

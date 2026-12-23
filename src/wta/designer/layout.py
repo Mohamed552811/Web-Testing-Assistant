@@ -17,11 +17,14 @@ UNKNOWN = "unknown"
 LOW_CONFIDENCE = 0.7  # below this the summary suggests checking the mapping
 HEADER_SEARCH_ROWS = 10
 STATUS_MAX_LENGTH = 5
+MIN_TFS_ID = 1000  # smaller numbers count the backlogs of a sheet; they are not guessed to be TFS IDs
+MAX_TFS_ID = 2**31 - 1
 
 _KEY = re.compile(r"^[A-Za-z]{0,5}[-_ ]?\d+$")
 _DIGITS = re.compile(r"\d+")
 # Header synonyms for the table layout, checked in this order (a "Backlog title" header is a title).
 _HEADER_SYNONYMS = (
+    ("tfs", {"tfs", "devops"}),
     ("description", {"description", "descriptions", "details", "detail", "scenario", "scenarios"}),
     ("title", {"title", "name", "summary", "story"}),
     ("number", {"backlog", "id", "no", "#", "number", "num", "nr"}),
@@ -41,6 +44,7 @@ class Mapping:
     header_row: int | None = None  # table layout only
     first_row: int | None = None
     last_row: int | None = None
+    tfs_id_col: int | None = None  # the backlog's work item ID in TFS; may be the number column itself
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -58,6 +62,8 @@ class Mapping:
             parts.append("description in " + ", ".join(col_letters(c) for c in self.description_cols))
         if self.status_col:
             parts.append(f"status in {col_letters(self.status_col)} (ignored)")
+        if self.tfs_id_col:
+            parts.append(f"TFS ID in {col_letters(self.tfs_id_col)}")
         if self.header_row:
             parts.append(f"header row {self.header_row}")
         if self.first_row or self.last_row:
@@ -84,6 +90,7 @@ class Backlog:
     text_blocks: list[TextBlock]
     picture_indexes: list[int] = field(default_factory=list)  # into SheetAnalysis.pictures (default attachments)
     title_missing: bool = False
+    tfs_id: int | None = None  # from the TFS ID column
 
     @property
     def unfinished(self) -> bool:
@@ -128,6 +135,14 @@ def number_key(value) -> str | None:
     return text if _KEY.match(text) else None
 
 
+def tfs_id_of(value) -> int | None:
+    """The work item ID in a cell or typed by the user, or None when it is not a plain number."""
+    key = number_key(value)
+    if key is None or not (key.isascii() and key.isdigit()):
+        return None
+    return int(key) if 0 < int(key) <= MAX_TFS_ID else None
+
+
 def _key_number(key: str) -> int:
     return int(_DIGITS.findall(key)[-1])
 
@@ -166,7 +181,8 @@ def _detect_table(cells: dict[tuple[int, int], Cell]) -> tuple[Mapping, float] |
                 kind = _header_kind(cell.value)
                 if kind:
                     kinds.setdefault(kind, []).append(c)
-        if "number" not in kinds or not ({"title", "description"} & kinds.keys()):
+        kinds.setdefault("number", kinds.get("tfs", []))  # the TFS ID may be the only number
+        if not kinds["number"] or not ({"title", "description"} & kinds.keys()):
             continue
         number_col = kinds["number"][0]
         below = [cell for (r, c), cell in cells.items() if c == number_col and r > row]
@@ -174,12 +190,13 @@ def _detect_table(cells: dict[tuple[int, int], Cell]) -> tuple[Mapping, float] |
             continue
         keyed = sum(1 for cell in below if number_key(cell.value))
         title_col = kinds.get("title", [None])[0]
-        used = {number_col, title_col, kinds.get("status", [None])[0]}
+        used = {number_col, title_col, kinds.get("status", [None])[0], *kinds.get("tfs", [])}
         description = kinds.get("description", [])
         extra = sorted({c for (r, c), cell in cells.items() if r == row and cell.is_text and c not in used
                         and c not in description})
         mapping = Mapping(TABLE, number_col, title_col, description + extra or None,
-                          kinds.get("status", [None])[0], row)
+                          kinds.get("status", [None])[0], row, tfs_id_col=kinds.get("tfs", [None])[0])
+        mapping.tfs_id_col = mapping.tfs_id_col or detect_tfs_id_col(cells, mapping)
         return mapping, round(0.6 + 0.4 * keyed / len(below), 2)
     return None
 
@@ -216,7 +233,9 @@ def _detect_block(cells: dict[tuple[int, int], Cell]) -> tuple[Mapping, float, l
         score *= 0.6
         notes.append("Only one backlog number was found, so the layout is a guess.")
     status_col = _detect_status(cells, col, [cell.row for cell in column])
-    return Mapping(BLOCK, col, None, None, status_col), round(score, 2), notes
+    mapping = Mapping(BLOCK, col, None, None, status_col)
+    mapping.tfs_id_col = detect_tfs_id_col(cells, mapping)
+    return mapping, round(score, 2), notes
 
 
 def _detect_status(cells, number_col: int, title_rows: list[int]) -> int | None:
@@ -228,6 +247,35 @@ def _detect_status(cells, number_col: int, title_rows: list[int]) -> int | None:
                 v.is_text and len(v.value) <= STATUS_MAX_LENGTH and " " not in v.value for v in present):
             return col
     return None
+
+
+def _title_rows(cells, mapping: Mapping) -> list[int]:
+    return sorted(r for (r, c), cell in cells.items()
+                  if c == mapping.number_col and r > (mapping.header_row or 0) and number_key(cell.value))
+
+
+def detect_tfs_id_col(cells, mapping: Mapping) -> int | None:
+    """The column with large, different whole numbers on the backlogs' own rows. Left of the number two are enough,
+    because new backlogs often have no ID yet; elsewhere at least half of the rows need one."""
+    rows = _title_rows(cells, mapping)
+    left = range(mapping.number_col - 1, 0, -1)
+    right = sorted({c for r, c in cells if c > mapping.number_col}) if mapping.layout == TABLE else ()
+    for col in (*left, mapping.number_col, *right):
+        present = [cells[(row, col)] for row in rows if (row, col) in cells]
+        ids = [tfs_id_of(cell.value) for cell in present]
+        enough = len(present) * 2 >= len(rows) or (col < mapping.number_col and len(present) >= 2)
+        if present and enough and all(i and i >= MIN_TFS_ID for i in ids) \
+                and len(set(ids)) == len(ids):
+            return col
+    return None
+
+
+def read_tfs_ids(sheet: RawSheet, mapping: Mapping, detect: bool = False) -> tuple[int | None, dict[int, int]]:
+    """(TFS ID column, {backlog's first row: ID}) for a sheet whose backlogs are already stored."""
+    cells = _data_cells(sheet, mapping)
+    col = detect_tfs_id_col(cells, mapping) if detect and mapping.number_col else mapping.tfs_id_col
+    found = {row: tfs_id_of(cells[(row, col)].value) for row in _title_rows(cells, mapping) if (row, col) in cells}
+    return col, {row: i for row, i in found.items() if i}
 
 
 # --- building backlogs ----------------------------------------------------------------------------
@@ -274,7 +322,7 @@ def _build_table(cells, mapping: Mapping) -> list[Backlog]:
     for (r, c), cell in sorted(cells.items()):
         if r > (mapping.header_row or 0):
             by_row.setdefault(r, []).append((c, cell))
-    skip = {mapping.number_col, mapping.status_col, mapping.title_col}
+    skip = {mapping.number_col, mapping.status_col, mapping.title_col, mapping.tfs_id_col}
     for row in sorted(by_row):
         number_cell = cells.get((row, mapping.number_col))
         key = number_key(number_cell.value) if number_cell else None
@@ -365,6 +413,9 @@ def analyze_sheet(sheet: RawSheet, pictures: list[LabeledPicture], mapping: Mapp
                 else _build_block(cells, mapping, last_data_row))
     if not manual and confidence < LOW_CONFIDENCE:
         warnings.append(f"Sheet \"{sheet.name}\": low confidence ({confidence:.0%}); check the mapping.")
+    _col, tfs_ids = read_tfs_ids(sheet, mapping)
+    for backlog in backlogs:
+        backlog.tfs_id = tfs_ids.get(backlog.first_row)
     warnings += _attach_pictures(backlogs, pictures, mapping.layout, sheet.name)
     warnings += _finish(backlogs, sheet.name)
     return SheetAnalysis(sheet.name, sheet.index, mapping.layout, mapping, confidence, warnings, backlogs,

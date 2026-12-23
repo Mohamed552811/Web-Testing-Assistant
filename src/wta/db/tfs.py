@@ -9,7 +9,7 @@ from wta.db.database import Database
 from wta.db.designer_models import BacklogItem
 from wta.db.models import utcnow
 from wta.db.tfs_models import TfsBacklog, TfsConnection
-from wta.tfs.backlogs import BacklogLink
+from wta.tfs.backlogs import Backlog, BacklogLink
 
 REMIND_DAYS = 7
 
@@ -48,12 +48,14 @@ def remove(db: Database) -> None:
         orm.execute(delete(TfsBacklog))
 
 
-def backlog_links(db: Database, backlog_ids: list[int]) -> dict[int, BacklogLink]:
-    wanted = set(backlog_ids)
+def backlog_links(db: Database, backlogs: list[Backlog]) -> dict[int, BacklogLink]:
+    """What is stored for these backlogs, without results for an ID the backlog no longer has."""
+    wanted = {b.id: b.tfs_id or 0 for b in backlogs}
     with db.Session() as orm:
         return {row.backlog_item_id: BacklogLink(row.backlog_item_id, row.tfs_id, row.title, row.state, row.kind,
-                                                 row.project, row.problem)
-                for row in orm.scalars(select(TfsBacklog)) if row.backlog_item_id in wanted}
+                                                 row.project, row.problem, row.asked_id)
+                for row in orm.scalars(select(TfsBacklog))
+                if row.asked_id is not None and wanted.get(row.backlog_item_id) == row.asked_id}
 
 
 def save_backlog_links(db: Database, links: list[BacklogLink]) -> None:

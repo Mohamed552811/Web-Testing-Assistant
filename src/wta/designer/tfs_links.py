@@ -53,8 +53,8 @@ class TfsLinksBar(QWidget):
         self.label.setTextFormat(Qt.TextFormat.PlainText)  # may hold text from the server
         self.label.setProperty("muted", True)
         self.refresh_button = QPushButton("Refresh from TFS")
-        self.refresh_button.setToolTip("Look up every backlog of this workbook in TFS by its number. "
-                                       "Only the numbers are sent.")
+        self.refresh_button.setToolTip("Look up every backlog of this workbook in TFS by its TFS ID. "
+                                       "Only the IDs are sent.")
         icons.set_icon(self.refresh_button, "rotate-ccw")
         self.refresh_button.clicked.connect(self.refresh)
         layout = QVBoxLayout(self)
@@ -74,7 +74,7 @@ class TfsLinksBar(QWidget):
         self.backlogs = backlogs
         self.error = ""
         self.connection = store.load(self.db)
-        self.links = store.backlog_links(self.db, [b.id for b in backlogs]) if self.connection else {}
+        self.links = store.backlog_links(self.db, backlogs) if self.connection else {}
         self._show()
         if any(b.id not in self.links for b in backlogs):
             self.refresh()
@@ -109,22 +109,25 @@ class TfsLinksBar(QWidget):
         self.error = error
         if links is not None:
             store.save_backlog_links(self.db, links)
-            self.links = store.backlog_links(self.db, [b.id for b in self.backlogs])
+            self.links = store.backlog_links(self.db, self.backlogs)
         self._show()
-        asked = {link.backlog_id for link in links or ()}
-        if links is not None and any(b.id not in self.links and b.id not in asked for b in self.backlogs):
-            self.refresh()  # another workbook was opened meanwhile
+        asked = {(link.backlog_id, link.asked_id) for link in links or ()}
+        if links is not None and any(b.id not in self.links and (b.id, b.tfs_id or 0) not in asked
+                                     for b in self.backlogs):
+            self.refresh()  # another workbook was opened, or an ID changed, meanwhile
 
     def _show(self) -> None:
         self.setVisible(self.connection is not None and bool(self.backlogs))
         self.refresh_button.setEnabled(not self.busy)
         linked = sum(1 for link in self.links.values() if link.tfs_id and not link.problem)
-        doubtful = sum(1 for link in self.links.values() if link.problem)
+        without = sum(1 for link in self.links.values() if not link.asked_id)
+        doubtful = sum(1 for link in self.links.values() if link.problem and link.asked_id)
         if self.busy:
             text = "Looking up the backlogs in TFS…"
         elif self.error:
             text = f"TFS could not be asked. {self.error}"
         else:
-            text = f"TFS: {linked} of {len(self.backlogs)} linked" + (f", {doubtful} to check" if doubtful else "")
+            text = f"TFS: {linked} of {len(self.backlogs)} linked" + (f", {doubtful} to check" if doubtful else "") \
+                + (f", {without} without a TFS ID" if without else "")
         self.label.setText(text)
         self.updated.emit()

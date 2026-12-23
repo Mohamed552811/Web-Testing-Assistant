@@ -5,7 +5,7 @@ Functions return plain dataclasses (views), so callers never touch ORM objects a
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -46,6 +46,12 @@ class BacklogView:
     last_row: int
     text_blocks: list[tuple[str, str]]  # (cell, text)
     images: list[ImageView]
+    sheet_tfs_id: int | None = None  # in the workbook
+    manual_tfs_id: int | None = None  # typed by the user
+
+    @property
+    def tfs_id(self) -> int | None:
+        return self.manual_tfs_id or self.sheet_tfs_id
 
     @property
     def unfinished(self) -> bool:
@@ -142,8 +148,12 @@ def import_workbook(db: Database, path: Path | str) -> ImportResult:
         if previous is not None:
             workbook.changes = _changes(orm, previous.id, workbook.id)
             names = {s.name for s in analysis.sheets}
-            reusable = {s.name: Mapping.from_json(s.mapping) for s in previous.sheets
-                        if s.mapping_manual and s.name in names}
+            detected = {s.name: s.mapping.tfs_id_col for s in analysis.sheets}
+            for s in previous.sheets:
+                if s.mapping_manual and s.name in names:
+                    reusable[s.name] = Mapping.from_json(s.mapping)
+                    if "tfs_id_col" not in s.mapping:  # set before the app knew this column
+                        reusable[s.name].tfs_id_col = detected[s.name]
         return ImportResult(workbook.id, previous_id=workbook.previous_id, reusable_mappings=reusable)
 
 
@@ -180,7 +190,7 @@ def _store_sheet(orm, workbook: Workbook, analysis: layout.SheetAnalysis, images
         item = BacklogItem(sheet_id=sheet.id, number=backlog.number, occurrence=backlog.occurrence,
                            title=backlog.title, title_cell=backlog.title_cell, title_missing=backlog.title_missing,
                            status_raw=backlog.status_raw, first_row=backlog.first_row, last_row=backlog.last_row,
-                           content_hash=layout.backlog_hash(backlog, analysis.pictures))
+                           content_hash=layout.backlog_hash(backlog, analysis.pictures), tfs_id=backlog.tfs_id)
         item.text_blocks = [BacklogTextBlock(cell=b.cell, row=b.row, text=b.text, position=i)
                             for i, b in enumerate(backlog.text_blocks)]
         item.images = [BacklogImage(image_id=images[analysis.pictures[index].label].id, position=i, origin="auto")
@@ -213,7 +223,8 @@ def _changes(orm, previous_id: int, workbook_id: int) -> dict:
 def apply_mapping(db: Database, sheet_id: int, mapping: Mapping | None) -> SheetView:
     """Re-read one sheet with a hand-set mapping (None = back to automatic detection).
 
-    The sheet's backlogs are rebuilt, so pictures attached by hand on this sheet go back to the defaults."""
+    The sheet's backlogs are rebuilt, so their test cases go, and pictures attached by hand on this sheet go back
+    to the defaults. When at most the TFS ID column differs, only the TFS IDs are read again."""
     with db.Session() as orm, orm.begin():
         sheet = orm.get(Sheet, sheet_id)
         if sheet is None:
@@ -223,16 +234,59 @@ def apply_mapping(db: Database, sheet_id: int, mapping: Mapping | None) -> Sheet
         raw_sheet = next((s for s in raw.sheets if s.name == sheet.name), None)
         if raw_sheet is None:
             raise LookupError(f"Sheet \"{sheet.name}\" is no longer in the stored file")
+        if mapping is not None and only_tfs_column_differs(Mapping.from_json(sheet.mapping), mapping):
+            _set_tfs_ids(sheet, mapping, layout.read_tfs_ids(raw_sheet, mapping)[1])
+            sheet.mapping_manual = True
+            orm.flush()
+            return _sheet_view(sheet)
         labeled = layout.label_pictures(raw)[raw_sheet.index]
         analysis = layout.analyze_sheet(raw_sheet, labeled, mapping)
+        typed = {(b.number, b.occurrence): b.tfs_id_manual for b in sheet.backlogs}
         for item in list(sheet.backlogs):
             orm.delete(item)
         orm.flush()
         images = {image.label: image for image in workbook.images}
         _store_sheet(orm, workbook, analysis, images, sheet)
         orm.flush()
+        orm.expire(sheet, ["backlogs"])
+        for item in sheet.backlogs:
+            item.tfs_id_manual = typed.get((item.number, item.occurrence))
         _refresh_changes(orm, workbook)
     return load_workbook(db, workbook.id).sheet(sheet_id)
+
+
+def only_tfs_column_differs(old: Mapping, new: Mapping) -> bool:
+    return replace(old, tfs_id_col=None) == replace(new, tfs_id_col=None)
+
+
+def _set_tfs_ids(sheet: Sheet, mapping: Mapping, ids: dict[int, int]) -> None:
+    sheet.mapping = mapping.to_json()
+    for item in sheet.backlogs:
+        item.tfs_id = ids.get(item.first_row)
+
+
+def fill_tfs_ids(db: Database, workbook_id: int) -> None:
+    """Find the TFS ID column of sheets stored before the app knew it. Everything else stays as it is."""
+    with db.Session() as orm, orm.begin():
+        workbook = orm.get(Workbook, workbook_id)
+        missing = [s for s in workbook.sheets if "tfs_id_col" not in s.mapping] if workbook else []
+        if not missing:
+            return
+        raw = {s.name: s for s in read_workbook(workbook.data).sheets}
+        for sheet in missing:
+            mapping, ids = Mapping.from_json(sheet.mapping), {}
+            if sheet.name in raw:
+                mapping.tfs_id_col, ids = layout.read_tfs_ids(raw[sheet.name], mapping, detect=True)
+            _set_tfs_ids(sheet, mapping, ids)
+
+
+def set_manual_tfs_id(db: Database, backlog_id: int, tfs_id: int | None) -> None:
+    """None = back to the ID in the workbook."""
+    with db.Session() as orm, orm.begin():
+        item = orm.get(BacklogItem, backlog_id)
+        if item is None:
+            raise LookupError(f"Backlog {backlog_id} not found")
+        item.tfs_id_manual = tfs_id
 
 
 def _refresh_changes(orm, workbook: Workbook) -> None:
@@ -254,7 +308,13 @@ def _backlog_view(item: BacklogItem) -> BacklogView:
     return BacklogView(item.id, item.sheet_id, item.number, item.occurrence, item.title, item.title_missing,
                        item.status_raw, item.first_row, item.last_row,
                        [(b.cell, b.text) for b in item.text_blocks],
-                       [_image_view(link.image, link.origin) for link in item.images])
+                       [_image_view(link.image, link.origin) for link in item.images],
+                       item.tfs_id, item.tfs_id_manual)
+
+
+def _sheet_view(s: Sheet) -> SheetView:
+    return SheetView(s.id, s.name, s.position, s.layout_type, Mapping.from_json(s.mapping), s.mapping_manual,
+                     s.confidence, list(s.warnings or []), [_backlog_view(b) for b in s.backlogs])
 
 
 def load_workbook(db: Database, workbook_id: int) -> WorkbookView:
@@ -262,9 +322,7 @@ def load_workbook(db: Database, workbook_id: int) -> WorkbookView:
         workbook = orm.get(Workbook, workbook_id)
         if workbook is None:
             raise LookupError(f"Workbook {workbook_id} not found")
-        sheets = [SheetView(s.id, s.name, s.position, s.layout_type, Mapping.from_json(s.mapping), s.mapping_manual,
-                            s.confidence, list(s.warnings or []), [_backlog_view(b) for b in s.backlogs])
-                  for s in workbook.sheets]
+        sheets = [_sheet_view(s) for s in workbook.sheets]
         return WorkbookView(workbook.id, workbook.file_name, workbook.version_label, workbook.uploaded_at,
                             workbook.previous_id, workbook.changes, list(workbook.warnings or []), sheets,
                             [_image_view(i) for i in workbook.images], workbook.product_context or "")

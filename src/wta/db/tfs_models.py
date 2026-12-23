@@ -35,4 +35,5 @@ class TfsBacklog(Base):
     kind: Mapped[str] = mapped_column(String(100), default="")
     project: Mapped[str] = mapped_column(String(200), default="")
     problem: Mapped[str] = mapped_column(Text, default="")
+    asked_id: Mapped[int | None] = mapped_column(Integer)  # empty in rows of 1.3.3, which asked for the number
     looked_up_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

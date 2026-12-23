@@ -81,8 +81,10 @@ class DesignerSetupTests(unittest.TestCase):
             self.window.upload_workbook(bad)
         warn.assert_called_once()
         with mock.patch.object(QMessageBox, "question", return_value=NO) as ask:
-            self.window.upload_workbook(self.write("A.xlsx"))
-            self.window.upload_workbook(self.write("A copy.xlsx"))
+            first, copy = self.write("A.xlsx"), self.dir / "A copy.xlsx"
+            copy.write_bytes(first.read_bytes())  # built again it would differ: a zip holds the time
+            self.window.upload_workbook(first)
+            self.window.upload_workbook(copy)
         self.assertEqual(ask.call_count, 1)  # the second upload is the same file: no new questions
         self.assertEqual(self.window.designer_setup.workbooks.count(), 1)
 
@@ -163,6 +165,8 @@ class DesignerSetupTests(unittest.TestCase):
             dialog.mapping()
         dialog.header_spin.setValue(1)
         self.assertEqual(dialog.mapping().layout, TABLE)
+        dialog.tfs_edit.setText("b")
+        self.assertEqual(dialog.mapping().tfs_id_col, 2)
         dialog._accept_reset()
         self.assertIsNone(dialog.result_mapping())
         dialog.deleteLater()
