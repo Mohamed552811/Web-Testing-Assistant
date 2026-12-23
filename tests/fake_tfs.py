@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = "fake-token"
 PROJECT = "Test Project"
+USER = "Test Tester"
 STEPS = '<steps id="0" last="2"><step id="2" type="ActionStep"/></steps>'
 
 
@@ -52,7 +53,7 @@ class FakeTfs:
         expected = "Basic " + base64.b64encode(f":{TOKEN}".encode()).decode()
         if handler.headers.get("Authorization") != expected:
             status, answer = 401, {"message": "denied"}
-        elif handler.command != "OPTIONS" and query.get("api-version") not in self.versions:
+        elif handler.command != "OPTIONS" and query.get("api-version", "").removesuffix("-preview") not in self.versions:
             status, answer = 400, {"message": "The requested REST API version is out of range for this server."}
         else:
             status, answer = self._route(handler, path, query, body)
@@ -70,6 +71,8 @@ class FakeTfs:
             return 200, {"value": [{"area": "wit", "resourceName": "workItems", "routeTemplate": "{project}/_apis/wit",
                                     "releasedVersion": "7.0", "maxVersion": "7.1"},
                                    {"area": "git", "resourceName": "repositories"}]}
+        if method == "GET" and path == f"{collection}/connectionData":
+            return 200, {"authenticatedUser": {"providerDisplayName": USER}}
         if method == "GET" and path == f"{collection}/wit/workitemrelationtypes":
             return 200, {"value": [{"referenceName": "Microsoft.VSTS.Common.TestedBy-Reverse", "name": "Tests"},
                                    {"referenceName": "System.LinkTypes.Hierarchy-Forward", "name": "Child"}]}

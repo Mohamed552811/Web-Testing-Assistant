@@ -96,6 +96,7 @@ The toolbar of Regression and Smoke holds the session and browser actions: **New
 7. **Tools menu**: **Search everything** (Ctrl+Shift+F) across all sessions — scenarios, steps, bugs, site notes and the library; double-click a result to open it. **Trends** shows the pass rate by day and the open bugs per session for a site. **Clean up and back up** shows how much disk the runs folder uses (and how many pictures are attached to scenarios), removes run folders older than N days (each scenario's latest run is kept), and backs up or restores the database. Backups stay in the data folder on this machine, because they include the test accounts; a restore takes effect at the next start.
 8. **Settings** on the toolbar or in **Tools** (Ctrl+,): tester name, screenshot timing, default export format, "pause before risky actions" (off by default), the plan usage limit at which a batch pauses (80% of the 5-hour window by default), and the model for scenarios (Claude Code's default) and for smoke tests (Sonnet).
    Next to **Run batch** the app shows an estimate of the plan usage, from your recent runs. Before each scenario after the first, a batch pauses and asks you once usage reaches the limit.
+9. **Tools → TFS connection** connects the app to an Azure DevOps Server (TFS): the collection address, the project and a personal access token with the **Work Items: Read & write** scope. **Test connection** shows what the server accepts and saves nothing on it; **Save test report** writes the findings, with the text of up to three work items, to a file. The app reminds you a week before the token expires. Exporting and importing work items comes in later versions.
 
 The strip at the top shows Claude Code sign-in and your 5-hour and weekly plan usage, each with its reset time (on hover when the window is narrow). Usage is updated during runs from data Claude Code reports. The **refresh** button (↻) asks for it now: it runs one tiny Claude Code call (Haiku, no tools), which uses a very small part of your plan. After a window resets, its old reading shows as "– needs refresh".
 
@@ -114,6 +115,7 @@ The light theme is cream white with a teal accent; the dark theme uses brick red
 - Page content is treated as data. Instructions found on a page are ignored and reported as notices.
 - **Close all browsers** stops any run and closes every process the app started, tracked by process ID. It never touches your own browsers. It also runs when the app closes.
 - The test account stays in the local database. The password is redacted from run files and exported reports; the account email may appear in exported reports.
+- The app talks to TFS itself, only at the address you enter; it never follows a redirect, and Claude never gets the token or the address. The token is kept in Windows Credential Manager, not in the database, reports or logs. An `http://` address needs your confirmation, because the token then travels unencrypted.
 
 ## Where data lives
 
@@ -121,7 +123,7 @@ The light theme is cream white with a teal accent; the dark theme uses brick red
 
 | Path | Contents |
 |---|---|
-| `wta.sqlite3` | Sessions, scenarios and their pictures, steps, reviews, bugs, runs, site notes |
+| `wta.sqlite3` | Sessions, scenarios and their pictures, steps, reviews, bugs, runs, site notes, the TFS connection (without its token) |
 | `runs/` | One folder per scenario run: prompt, trace, `results.json`, screenshots, `references/` (the scenario's pictures) |
 | `exports/` | Default location for exported reports |
 | `browser-profile/` | The embedded browser's own profile (cookies, cache) |

@@ -29,6 +29,7 @@ Tick a phase only after it has been reviewed and accepted.
 
 - [ ] 20. Launchpad with three modes, and the Test Case Designer: upload-time workbook analysis, settings and output presets, generation through `claude -p` with validation, the designer workspace, regenerate, history and exports, and hand-off to manual Smoke / Regression checklist runs. Milestones M0-M6, progress and decisions in docs/test-case-designer/PROGRESS.md; user guide in docs/test-case-designer/README.md.
 - [ ] 21. Pictures in scenarios and smoke pages (1.2.2): attach, paste, caption and order pictures when adding or editing a scenario or page; Claude reads them during the run from the run folder; they go along to and from the library, into every report format and through Test Case Design's "Add as scenarios".
+- [ ] 22. TFS (Azure DevOps Server): connection with a personal access token and Test connection (1.3.2); then backlog links, test case export, bug import and bug export, one branch each.
 
 Parked: send bugs straight to Azure DevOps; a single Claude Code project for app runs.
 

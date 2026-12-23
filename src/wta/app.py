@@ -47,6 +47,7 @@ from wta.housekeeping_dialog import HousekeepingDialog
 from wta.search_dialog import SearchDialog
 from wta.setup_check import SetupDialog
 from wta.trends_dialog import TrendsDialog
+from wta.tfs_dialog import TfsDialog, expiry_reminder
 from wta.browser import BrowserPane, make_profile
 from wta.connection_dialog import ConnectionDialog
 from wta.domain_guard import NavigationGuard
@@ -297,6 +298,9 @@ class MainWindow(QMainWindow):
         self.housekeeping_action = QAction("&Clean up and back up…", self)
         self.housekeeping_action.triggered.connect(self.show_housekeeping)
         tools_menu.addAction(self.housekeeping_action)
+        self.tfs_action = QAction("TFS &connection…", self)
+        self.tfs_action.triggered.connect(self.show_tfs_connection)
+        tools_menu.addAction(self.tfs_action)
         tools_menu.addSeparator()
         tools_menu.addAction(self.settings_action)
 
@@ -976,6 +980,14 @@ class MainWindow(QMainWindow):
         HousekeepingDialog(self.db, default_runs_dir(self.app_dir), self.app_dir, self).exec()
         self.runs_tab.refresh()
 
+    def show_tfs_connection(self) -> None:
+        TfsDialog(self.db, self.app_dir / "exports", parent=self).exec()
+
+    def remind_tfs_token(self) -> None:
+        if text := expiry_reminder(self.db):
+            self.statusBar().showMessage(text)  # stays after the snackbar fades
+            snackbar.show(self, text, snackbar.WARNING)
+
     def suggest_scenarios(self) -> None:
         tab = self.scenario_tab
         if tab.session_id is None:
@@ -1228,6 +1240,7 @@ def main(argv: list[str] | None = None) -> int:
     profile.setUrlRequestInterceptor(guard)
     window = MainWindow(db, profile, cdp_port, guard=guard)
     window.show()  # opens on the Launchpad; "Continue where you left off" reopens the last session
+    window.remind_tfs_token()
     try:
         return app.exec()
     finally:
