@@ -20,7 +20,7 @@ from wta.app import MainWindow  # noqa: E402
 from wta.db import Database  # noqa: E402
 from wta.db import tfs as store  # noqa: E402
 from wta.tfs import check  # noqa: E402
-from wta.tfs.client import TfsClient, TfsError, address_problem, split_address  # noqa: E402
+from wta.tfs.client import TfsClient, TfsError, address_problem, split_address, without_project  # noqa: E402
 from wta.tfs.credentials import TokenVault  # noqa: E402
 from wta.tfs_dialog import TfsDialog  # noqa: E402
 
@@ -221,6 +221,21 @@ class DialogTests(FakeServerCase):
         dialog.address.setText("https://tfs.test/Main")
         self.assertTrue(dialog.http_note.isHidden())
         self.assertTrue(dialog.save_button.isEnabled())
+
+    def test_the_project_in_the_address_is_removed(self):
+        self.assertEqual("http://t:80/Main", without_project("http://t:80/Main/my%20project/", "My Project"))
+        self.assertEqual("", without_project("http://t:80/Main", "Main"))  # a collection has to stay
+        self.assertEqual("", without_project("http://t:80/Main/Other", "P"))
+        fake = self.fake()
+        dialog = self.filled(fake)
+        dialog.address.setText(f"{fake.url}/{PROJECT.replace(' ', '%20').lower()}")
+        self.run_test(dialog)
+        self.assertEqual(fake.url, dialog._values()[0])
+        self.assertIn("Connected", dialog.status.text())
+        self.assertIn("project was removed", dialog.results.toPlainText())
+        dialog.address.setText(fake.url + "/Nothing")
+        self.run_test(dialog)
+        self.assertIn("without the project", dialog.status.text())
 
     def test_a_pasted_board_address_fills_the_project(self):
         dialog = self.dialog()

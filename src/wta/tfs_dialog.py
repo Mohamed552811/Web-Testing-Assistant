@@ -28,7 +28,7 @@ from wta.db import Database
 from wta.db import tfs as store
 from wta.db.models import utcnow
 from wta.tfs import check
-from wta.tfs.client import TfsClient, address_problem, is_unencrypted, split_address
+from wta.tfs.client import TfsClient, address_problem, is_unencrypted, split_address, without_project
 from wta.tfs.credentials import CredentialError, TokenVault
 
 DEFAULT_DAYS = 30  # the lifetime TFS suggests for a new token
@@ -248,11 +248,21 @@ class TfsDialog(QDialog):
         self.report = report
         failed = sum(not entry["ok"] for entry in report.values())
         signed_in = report.get(check.SIGN_IN, {}).get("ok", False)
+        address, project, token = self._testing
         self._passed = self._testing if signed_in else None
         self._testing = None
+        not_found = report.get(check.SIGN_IN, {}).get("status") == 404
+        if not_found and (shorter := without_project(address, project)) and self._values() == (address, project):
+            self.token.setText(token)  # a saved token belongs to the old address; this is the same server
+            self.address.setText(shorter)
+            self.test()
+            self.results.appendPlainText("The project was removed from the end of the collection address.")
+            return
         self.report_button.setEnabled(bool(report))
         if not signed_in:
-            self.status.setText("Not connected. Nothing was saved on the server.")
+            hint = (" The collection address ends with the collection's name, for example "
+                    "http://server:8080/DefaultCollection, without the project.") if not_found else ""
+            self.status.setText("Not connected. Nothing was saved on the server." + hint)
         else:
             user = self._found_user()
             text = f"Connected{f' as {user}' if user else ''}, API {self._found_version()}."

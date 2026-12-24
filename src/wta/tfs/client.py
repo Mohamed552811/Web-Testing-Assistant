@@ -46,6 +46,13 @@ def split_address(text: str) -> tuple[str, str]:
     return base, urllib.parse.unquote(segments[page - 1])
 
 
+def without_project(address: str, project: str) -> str:
+    """The address without the project at its end, or an empty text when it does not end with it."""
+    base, _, last = address.rstrip("/").rpartition("/")
+    same = urllib.parse.unquote(last).casefold() == project.casefold()
+    return base if same and not address_problem(base) else ""
+
+
 def address_problem(address: str) -> str:
     """Why this collection address cannot be used, or an empty text."""
     try:
