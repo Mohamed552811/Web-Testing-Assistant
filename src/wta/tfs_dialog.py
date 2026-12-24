@@ -242,7 +242,7 @@ class TfsDialog(QDialog):
         self.tester.start(TfsClient(*self._testing), int(backlog) if backlog else None)
 
     def _show_check(self, name: str, ok: bool, detail: str) -> None:
-        self.results.appendPlainText(f"✓ {name}" if ok else f"✗ {name}: {detail}")
+        self.results.appendPlainText(f"{'✓' if ok else '✗'} {name}" + (f": {detail}" if detail else ""))
 
     def _tested(self, report: dict) -> None:
         self.report = report

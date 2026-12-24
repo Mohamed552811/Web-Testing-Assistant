@@ -28,6 +28,8 @@ from wta.designer.tfs_links import TfsLinksBar
 from wta.tfs import cases
 from wta.tfs.backlogs import BacklogLink, web_url
 from wta.tfs.client import TfsClient, TfsError
+from wta.tfs.required import missing
+from wta.tfs_required_box import RequiredBox, refused_text
 
 STATUS_TEXT = {cases.CREATED: "Created {}", cases.UPDATED: "Updated {}", cases.UNCHANGED: "{} is up to date",
                cases.CONFLICT: "⚠ Skipped {}", cases.FAILED: "⚠ Failed"}
@@ -44,7 +46,8 @@ class ExportGroup:
 
 
 class _Worker(QObject):
-    paths = Signal(object, str)  # (areas, iterations) or None, error
+    paths = Signal(object, str)  # (areas, iterations, required fields) or None, error
+    refused = Signal(object)  # required fields that are missing or not accepted; nothing was exported
     result = Signal(object)  # CaseResult
     finished = Signal(str)  # why it stopped early, or an empty text
 
@@ -60,10 +63,11 @@ class _Worker(QObject):
                 pass
         threading.Thread(target=guarded, daemon=True).start()
 
-    def load_paths(self, client: TfsClient) -> None:
+    def load_paths(self, client: TfsClient, sample: dict | None) -> None:
         def work() -> None:
             try:
-                found, error = cases.paths(client), ""
+                needed = missing(client, cases.case_type(client), sample)[0] if sample else []
+                found, error = (*cases.paths(client), needed), ""
             except TfsError as exc:
                 found, error = None, str(exc)
             except (KeyError, TypeError, AttributeError):
@@ -72,12 +76,25 @@ class _Worker(QObject):
         self._run(work)
 
     def export(self, client: TfsClient, items: list[cases.CaseItem], area: str, iteration: str, overwrite: bool,
-               claimed: set[int]) -> None:
+               claimed: set[int], extra: dict) -> None:
         self.stop.clear()
 
         def work() -> None:
+            first_new = next((item for item in items if item.tfs_id is None), None)
+            try:  # rules can depend on the values that were chosen, so ask again before the first write
+                needed = missing(client, cases.case_type(client), {
+                    **first_new.fields, **extra, "System.AreaPath": area, "System.IterationPath": iteration
+                })[0] if first_new else []
+            except TfsError as error:
+                self.finished.emit(str(error))
+                return
+            except (KeyError, TypeError, AttributeError, ValueError):
+                needed = []  # the export itself reports what is wrong
+            if needed:
+                self.refused.emit(needed)
+                return
             self.finished.emit(cases.export_all(client, items, area, iteration, overwrite, claimed,
-                                                self.result.emit, self.stop.is_set))
+                                                self.result.emit, self.stop.is_set, extra))
         self._run(work)
 
 
@@ -114,6 +131,8 @@ class TfsExportDialog(QDialog):
         form.addRow("Project", target)
         form.addRow("Area path", self.area)
         form.addRow("Iteration path", self.iteration)
+        self.required = RequiredBox("test case")
+        self.required.remembered = store.field_values(self.connection, "case")
         note = QLabel("Area and iteration are used for new test cases only. Each test case is linked to its backlog "
                       "item (“Tests”).")
         note.setProperty("muted", True)
@@ -148,6 +167,7 @@ class TfsExportDialog(QDialog):
         buttons.addWidget(self.close_button)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(self.required)
         layout.addWidget(note)
         layout.addWidget(self.tree, 1)
         layout.addWidget(self.overwrite)
@@ -161,6 +181,7 @@ class TfsExportDialog(QDialog):
         self.tree.itemDoubleClicked.connect(lambda _item, _column: self.open_in_tfs())
         for combo in (self.area, self.iteration):
             combo.currentTextChanged.connect(lambda _text: self._update())
+        self.required.changed.connect(self._update)
         self.open_button.clicked.connect(self.open_in_tfs)
         self.export_button.clicked.connect(self.export)
         self.close_button.clicked.connect(self.reject)
@@ -168,12 +189,13 @@ class TfsExportDialog(QDialog):
         self.worker.paths.connect(self._paths_loaded)
         self.worker.result.connect(self._case_done)
         self.worker.finished.connect(self._finished)
+        self.worker.refused.connect(self._refused)
         self.client, error = bar.client()
         if self.client is None:
             self.message.setText(f"⚠ {error}")
         else:
             self.message.setText("Reading the areas and iterations from TFS…")
-            self.worker.load_paths(self.client)
+            self.worker.load_paths(self.client, next((fields for _parent, fields in self._data.values()), None))
         self._update()
 
     # --- what can be exported ----------------------------------------------------------------------
@@ -226,6 +248,7 @@ class TfsExportDialog(QDialog):
             combo.setCurrentIndex(max(0, combo.findText(last or "", Qt.MatchFlag.MatchExactly)))
             combo.setEnabled(True)
         self.message.setText("")
+        self.required.add(found[2])
         self._update()
 
     def _paths_valid(self) -> bool:
@@ -235,7 +258,10 @@ class TfsExportDialog(QDialog):
     def _update(self) -> None:
         count = len(self.ticked())
         self.export_button.setText(f"Export {count} test case{'s' if count != 1 else ''}" if count else "Export")
-        self.export_button.setEnabled(bool(count) and not self.running and self._paths_valid())
+        making = any(row_id not in self._known for row_id in self.ticked())
+        problem = self.required.problem() if making else ""  # they only matter for new test cases
+        self.export_button.setEnabled(bool(count) and not self.running and self._paths_valid() and not problem)
+        self.export_button.setToolTip(problem)
         self.open_button.setEnabled(self._current_tfs_id() is not None)
 
     def _current_tfs_id(self) -> int | None:
@@ -259,6 +285,8 @@ class TfsExportDialog(QDialog):
         rows = self.ticked()
         area, iteration = self.area.currentText(), self.iteration.currentText()
         store.remember_paths(self.db, area, iteration)
+        store.remember_field_values(self.db, "case", self.required.texts())
+        extra = {} if self.required.problem() else self.required.values()  # also for one that TFS deleted
         items = []
         for row_id in rows:
             parent_id, fields = self._data[row_id]
@@ -270,11 +298,11 @@ class TfsExportDialog(QDialog):
         self._set_running(True)
         self.message.setText(f"Exporting {len(rows)} test case(s)…")
         self.worker.export(self.client, items, area, iteration, self.overwrite.isChecked(),
-                           store.exported_ids(self.db, self.connection))
+                           store.exported_ids(self.db, self.connection), extra)
 
     def _set_running(self, running: bool) -> None:
         self.running = running
-        for widget in (self.area, self.iteration, self.overwrite):
+        for widget in (self.area, self.iteration, self.required, self.overwrite):
             widget.setEnabled(not running)
         self.close_button.setText("Stop" if running else "Close")
         self._update()
@@ -292,12 +320,20 @@ class TfsExportDialog(QDialog):
         item.setToolTip(2, result.message)
         self.tree.scrollToItem(item)
 
-    def _finished(self, stopped: str) -> None:
+    def _refused(self, needed: list) -> None:
+        self._put_back()
+        self.required.add(needed)
+        self.message.setText(f"⚠ {refused_text(needed)}")
+
+    def _put_back(self) -> None:
         for row_id in self._sending:
             known = self._known.get(row_id)
             self._items[row_id].setText(2, f"Update {known.tfs_id}" if known else "New")
         self._sending = set()
         self._set_running(False)
+
+    def _finished(self, stopped: str) -> None:
+        self._put_back()
         done = {status: [r for r in self.results if r.status == status] for status in STATUS_TEXT}
         parts = [f"{len(done[s])} {word}" for s, word in (
             (cases.CREATED, "created"), (cases.UPDATED, "updated"), (cases.UNCHANGED, "already up to date"),

@@ -18,9 +18,10 @@ TIMEOUT = 20
 class TfsError(Exception):
     """A request that failed, with a message for the user. status is 0 when the server did not answer."""
 
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, fields: tuple[str, ...] = ()) -> None:
         super().__init__(message)
         self.status = status
+        self.fields = fields  # reference names of the fields it was refused for, when the server lists them
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -115,7 +116,7 @@ class TfsClient:
                 return response.read() if limit is None else response.read(limit + 1), response.status
         except urllib.error.HTTPError as error:
             with error:
-                raise TfsError(error.code, _message(error)) from None
+                raise _refusal(error) from None
         except (OSError, http.client.HTTPException) as error:  # URLError, timeouts and certificate errors
             raise TfsError(0, f"The server did not answer: {getattr(error, 'reason', error)}") from None
 
@@ -128,15 +129,28 @@ def _decoded(raw: bytes, status: int):
                                "Check the address and the token.") from None
 
 
-def _message(error: urllib.error.HTTPError) -> str:
+def _refusal(error: urllib.error.HTTPError) -> TfsError:
+    try:
+        answer = json.loads(error.read())
+    except (ValueError, OSError):
+        answer = None
+    try:
+        rules = answer["customProperties"]["RuleValidationErrors"]  # not documented, so never relied on
+        fields = tuple(str(rule["fieldReferenceName"]) for rule in rules)
+    except (KeyError, TypeError):
+        fields = ()
+    return TfsError(error.code, _message(error, answer), fields)
+
+
+def _message(error: urllib.error.HTTPError, answer) -> str:
     if error.code == 401:
         return ("Sign-in refused. The token is wrong, expired or revoked, does not have the “Work Items: Read & write” "
                 "scope, or tokens are turned off on the server.")
     if 300 <= error.code < 400:
         return "The server sends this address somewhere else. Check the collection address."
     try:
-        message = str(json.loads(error.read())["message"])
-    except (ValueError, KeyError, TypeError, OSError):
+        message = str(answer["message"])
+    except (KeyError, TypeError):
         message = f"The server answered {error.code} ({error.reason})."
     if error.code == 403:
         return f"Not allowed for this account or token: {message}"

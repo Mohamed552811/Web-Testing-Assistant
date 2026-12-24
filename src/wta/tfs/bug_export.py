@@ -7,13 +7,14 @@ with the same title, is reported and left alone unless the user chose to overwri
 import hashlib
 import json
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from wta.tfs import cases
 from wta.tfs.bugs import REPRO_STEPS, SEVERITY, STATE, bug_types, quoted
 from wta.tfs.cases import CONFLICT, CREATED, FAILED, PRIORITY, TAGS, TITLE, UNCHANGED, UPDATED
 from wta.tfs.client import TfsClient, TfsError
+from wta.tfs.required import RequiredField, missing
 
 SYSTEM_INFO = "Microsoft.VSTS.TCM.SystemInfo"
 TAG = "WebTestingAssistant"
@@ -68,6 +69,7 @@ class Target:
     iterations: list[str]
     kind: str  # its name for bugs
     fields: frozenset[str]
+    required: list[RequiredField] = field(default_factory=list)  # that the app does not fill in itself
 
 
 # --- one bug as TFS fields ----------------------------------------------------------------------------
@@ -94,11 +96,21 @@ def file_name(step_order: int, path: Path) -> str:
 # --- talking to the server ----------------------------------------------------------------------------
 
 
-def target(client: TfsClient) -> Target:
+def target(client: TfsClient, sample: dict | None = None) -> Target:
+    """sample: the fields of a bug that is going to be exported, to find out what else the project requires."""
     areas, iterations = cases.paths(client)
     kind = bug_types(client)[0]
     answer = client.call("GET", f"/wit/workitemtypes/{urllib.parse.quote(kind, safe='')}/fields")
-    return Target(areas, iterations, kind, frozenset(f["referenceName"] for f in answer["value"]))
+    known = frozenset(f["referenceName"] for f in answer["value"])
+    needed = missing(client, kind, _accepted(sample, known))[0] if sample else []
+    return Target(areas, iterations, kind, known, needed)
+
+
+def still_missing(client: TfsClient, where: Target, item: BugItem, area: str, iteration: str,
+                  extra: dict) -> list[RequiredField]:
+    """Asked right before an export: rules can depend on the values that were chosen."""
+    return missing(client, where.kind, {**_accepted(item.fields, where.fields), **extra, "System.AreaPath": area,
+                                        "System.IterationPath": iteration})[0]
 
 
 def _accepted(fields: dict, known: frozenset[str]) -> dict:
@@ -147,9 +159,9 @@ def _set(fields: dict) -> list[dict]:
 
 
 def export_bug(client: TfsClient, where: Target, item: BugItem, area: str, iteration: str, claimed: set[int],
-               overwrite: bool = False) -> BugResult:
-    """Create the bug, or update the one it became earlier. Area and iteration are only for new bugs. Raises
-    TfsError or OSError (a screenshot that cannot be read)."""
+               overwrite: bool = False, extra: dict | None = None) -> BugResult:
+    """Create the bug, or update the one it became earlier. Area, iteration and `extra` (fields the project
+    requires) are only for new bugs. Raises TfsError or OSError (a screenshot that cannot be read)."""
     fields = _accepted(item.fields, where.fields)
     sent = _digest(fields, [name for name, _path in item.files], sorted(item.links))
     tfs_id, theirs = (None if item.as_new else item.tfs_id), False
@@ -169,7 +181,7 @@ def export_bug(client: TfsClient, where: Target, item: BugItem, area: str, itera
     if theirs and not overwrite:
         return BugResult(item.step_id, CONFLICT, tfs_id, f"TFS already has a bug with this title ({tfs_id}).")
     if current is None:
-        patch = _set({**fields, "System.AreaPath": area, "System.IterationPath": iteration})
+        patch = _set({**fields, **(extra or {}), "System.AreaPath": area, "System.IterationPath": iteration})
         answer = client.call("POST", f"/wit/workitems/${urllib.parse.quote(where.kind, safe='')}", patch=True,
                              body=patch + _links(client, list(item.links)) + _attach(client, list(item.files)))
         return BugResult(item.step_id, CREATED, answer["id"], note, sent, _seen(client, answer["id"]))
@@ -192,7 +204,7 @@ def export_bug(client: TfsClient, where: Target, item: BugItem, area: str, itera
 
 
 def export_all(client: TfsClient, where: Target, items: list[BugItem], area: str, iteration: str, overwrite: bool,
-               claimed: set[int], report, stopped) -> None:
+               claimed: set[int], report, stopped, extra: dict | None = None) -> None:
     """Export one after the other, calling report(BugResult) for each. One failure does not stop the rest, unless the
     server is gone or refuses the token: that raises TfsError. `claimed` are the bugs of other steps, which a bug with
     the same title must not take."""
@@ -201,7 +213,7 @@ def export_all(client: TfsClient, where: Target, items: list[BugItem], area: str
         if stopped():
             return
         try:
-            result = export_bug(client, where, item, area, iteration, claimed, overwrite)
+            result = export_bug(client, where, item, area, iteration, claimed, overwrite, extra)
         except TfsError as error:
             report(BugResult(item.step_id, FAILED, item.tfs_id, str(error)))
             if error.status in (0, 401):

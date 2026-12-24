@@ -22,6 +22,8 @@ class TfsConnection(Base):
     checked_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_area: Mapped[str | None] = mapped_column(Text)  # chosen in the last export
     last_iteration: Mapped[str | None] = mapped_column(Text)
+    # What was filled in for fields the project requires: JSON {"bug" or "case": {reference name: text}}.
+    field_values: Mapped[str | None] = mapped_column(Text)
 
 
 class TfsBacklog(Base):

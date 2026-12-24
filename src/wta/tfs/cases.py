@@ -190,8 +190,9 @@ def _seen(client: TfsClient, tfs_id: int) -> str:
         return ""  # unknown: the next export does not look for changes made in TFS
 
 
-def _create(client: TfsClient, kind: str, item: CaseItem, area: str, iteration: str, note: str) -> CaseResult:
-    fields = {**item.fields, "System.AreaPath": area, "System.IterationPath": iteration}
+def _create(client: TfsClient, kind: str, item: CaseItem, area: str, iteration: str, note: str,
+            extra: dict) -> CaseResult:
+    fields = {**item.fields, **extra, "System.AreaPath": area, "System.IterationPath": iteration}
     patch = [{"op": "add", "path": f"/fields/{name}", "value": value} for name, value in fields.items()]
     answer = client.call("POST", f"/wit/workitems/${urllib.parse.quote(kind, safe='')}", patch=True,
                          body=[*patch, _link(client, item.parent_id)])
@@ -200,9 +201,10 @@ def _create(client: TfsClient, kind: str, item: CaseItem, area: str, iteration: 
 
 
 def export_case(client: TfsClient, kind: str, item: CaseItem, area: str, iteration: str, existing: dict[str, int],
-                overwrite: bool = False) -> CaseResult:
+                overwrite: bool = False, extra: dict | None = None) -> CaseResult:
     """Create the test case, or update the one it became earlier. `existing` is cases_under() of its backlog item.
-    Area and iteration are only for new test cases: people move existing ones. Raises TfsError."""
+    Area, iteration and `extra` (fields the project requires) are only for new test cases: people change existing
+    ones. Raises TfsError."""
     tfs_id, theirs = item.tfs_id, False
     if tfs_id is None:
         tfs_id = existing.get(title_key(item.fields[TITLE]))
@@ -215,7 +217,8 @@ def export_case(client: TfsClient, kind: str, item: CaseItem, area: str, iterati
             if error.status != 404:
                 raise
     if current is None:
-        return _create(client, kind, item, area, iteration, f"{tfs_id} is no longer in TFS." if tfs_id else "")
+        return _create(client, kind, item, area, iteration, f"{tfs_id} is no longer in TFS." if tfs_id else "",
+                       extra or {})
 
     values = current["fields"]
     changed = bool(item.seen) and item.seen != _digest(values)
@@ -242,7 +245,7 @@ def export_case(client: TfsClient, kind: str, item: CaseItem, area: str, iterati
 
 
 def export_all(client: TfsClient, items: list[CaseItem], area: str, iteration: str, overwrite: bool,
-               claimed: set[int], report, stopped) -> str:
+               claimed: set[int], report, stopped, extra: dict | None = None) -> str:
     """Export one after the other, calling report(CaseResult) for each. One failure does not stop the rest, unless
     the server is gone or refuses the token. `claimed` are the IDs of test cases already exported: another test case
     with the same title must not take them. Returns why it stopped early, or an empty text."""
@@ -258,7 +261,8 @@ def export_all(client: TfsClient, items: list[CaseItem], area: str, iteration: s
             if item.parent_id not in existing:
                 existing[item.parent_id] = {title: i for title, i in cases_under(client, item.parent_id).items()
                                             if i not in claimed}
-            result = export_case(client, kind, item, area, iteration, existing[item.parent_id], overwrite)
+            result = export_case(client, kind, item, area, iteration, existing[item.parent_id], overwrite,
+                                 extra)
         except TfsError as error:
             report(CaseResult(item.row_id, FAILED, item.tfs_id, str(error)))
             if error.status in (0, 401):

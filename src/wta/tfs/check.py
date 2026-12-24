@@ -9,6 +9,7 @@ import urllib.parse
 from collections.abc import Callable
 
 from wta.tfs.client import VERSIONS, TfsClient, TfsError
+from wta.tfs.required import missing
 
 SIGN_IN = "Sign-in and API version"
 RESOURCES = ("workitems", "wiql", "attachments", "comments", "classificationnodes", "workitemtypes")
@@ -90,15 +91,20 @@ def _item(client: TfsClient, item_id: int, fields: tuple[str, ...]) -> dict:
             "relations": sorted({r["rel"] for r in answer.get("relations") or ()})}
 
 
-def _try_create(client: TfsClient, kind: str, fields: dict, backlog_id: int | None = None) -> str:
-    patch = [{"op": "add", "path": f"/fields/{name}", "value": value} for name, value in fields.items()]
+def _try_create(client: TfsClient, kind: str, fields: dict, backlog_id: int | None = None) -> dict:
+    links = ()
     if backlog_id:
-        patch.append({"op": "add", "path": "/relations/-",
-                      "value": {"rel": "Microsoft.VSTS.Common.TestedBy-Reverse",
-                                "url": f"{client.collection}/_apis/wit/workItems/{backlog_id}"}})
-    client.call("POST", f"/wit/workitems/${urllib.parse.quote(kind, safe='')}", query={"validateOnly": "true"},
-                body=patch, patch=True)
-    return "accepted, nothing saved" + (f", linked to {backlog_id}" if backlog_id else "")
+        links = ({"op": "add", "path": "/relations/-",
+                  "value": {"rel": "Microsoft.VSTS.Common.TestedBy-Reverse",
+                            "url": f"{client.collection}/_apis/wit/workItems/{backlog_id}"}},)
+    needed, refusal = missing(client, kind, fields, links)
+    if refusal is not None:
+        raise refusal
+    found = {"accepted": "nothing saved" + (f", linked to {backlog_id}" if backlog_id else "")}
+    if needed:
+        found["note"] = f"the export will ask for {', '.join(f.name for f in needed)}"
+        found["required"] = [vars(f) for f in needed]
+    return found
 
 
 def _try_comment(client: TfsClient, bug_id: int) -> str:
@@ -129,7 +135,7 @@ def run_checks(client: TfsClient, backlog_id: int | None = None,
             progress(name, False, "The server's answer was not in the expected form.")
             return None
         report[name] = {"ok": True, "result": result}
-        progress(name, True, "")
+        progress(name, True, result.get("note", "") if isinstance(result, dict) else "")
         return result
 
     try:

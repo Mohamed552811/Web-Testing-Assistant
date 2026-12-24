@@ -31,6 +31,7 @@ from wta.tfs.backlogs import web_url
 from wta.tfs.bugs import REPRO_STEPS, SEVERITY
 from wta.tfs.client import TfsError
 from wta.tfs.credentials import TokenVault, client_for
+from wta.tfs_required_box import RequiredBox, refused_text
 from wta.tfs_worker import TfsWorker
 
 STATUS_TEXT = {cases.CREATED: "Created {}", cases.UPDATED: "Updated {}", cases.UNCHANGED: "{} is up to date",
@@ -67,6 +68,8 @@ class TfsBugExportDialog(QDialog):
         form.addRow("Project", target)
         form.addRow("Area path", self.area)
         form.addRow("Iteration path", self.iteration)
+        self.required = RequiredBox("bug")
+        self.required.remembered = store.field_values(self.connection, "bug") if self.connection else {}
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Bug", "Severity", "In TFS"])
@@ -109,6 +112,7 @@ class TfsBugExportDialog(QDialog):
         buttons.addWidget(self.close_button)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(self.required)
         layout.addWidget(split, 1)
         layout.addWidget(self.unreviewed)
         layout.addWidget(self.new_box)
@@ -126,6 +130,7 @@ class TfsBugExportDialog(QDialog):
         self.new_box.clicked.connect(self._choose_new)
         for combo in (self.area, self.iteration):
             combo.currentTextChanged.connect(lambda _text: self._update())
+        self.required.changed.connect(self._update)
         self.open_button.clicked.connect(self.open_in_tfs)
         self.export_button.clicked.connect(self.export)
         self.close_button.clicked.connect(self.reject)
@@ -138,7 +143,8 @@ class TfsBugExportDialog(QDialog):
         else:
             self.busy = "target"
             self.message.setText("Reading the areas and iterations from TFS…")
-            self.worker.start("target", lambda: bug_export.target(self.client))
+            sample = next((bug.item.fields for bug in self.bugs.values()), None)
+            self.worker.start("target", lambda: bug_export.target(self.client, sample))
         self._show_current()
 
     # --- what can be exported ---------------------------------------------------------------------------
@@ -248,17 +254,24 @@ class TfsBugExportDialog(QDialog):
     def _paths_valid(self) -> bool:
         return all(c.findText(c.currentText(), Qt.MatchFlag.MatchExactly) >= 0 for c in (self.area, self.iteration))
 
+    def _field_problem(self) -> str:
+        """Why the required fields are not ready; they only matter when a new bug is made."""
+        making = any(i not in self.known or i in self.as_new for i in self.ticked())
+        return self.required.problem() if making else ""
+
     def _update(self) -> None:
         count, current = len(self.ticked()), self._current()
         self.export_button.setText(f"Export {count} bug{'s' if count != 1 else ''}" if count else "Export")
-        self.export_button.setEnabled(bool(count) and not self.busy and self.target is not None and self._paths_valid())
+        self.export_button.setEnabled(bool(count) and not self.busy and self.target is not None and self._paths_valid()
+                                      and not self._field_problem())
+        self.export_button.setToolTip(self._field_problem())
         existing = self._tfs_id(current)
         self.open_button.setEnabled(existing is not None)
         self.new_box.setChecked(current in self.as_new)
         self.new_box.setEnabled(not self.busy and (existing is not None or current in self.as_new))
         self.new_box.setText(f"Selected bug: make a new one in TFS instead of using {existing}" if existing
                              else "Selected bug: make a new one in TFS")
-        for widget in (self.area, self.iteration):
+        for widget in (self.area, self.iteration, self.required):
             widget.setEnabled(not self.busy and self.target is not None)
         exporting = self.busy == "export"
         self.tree.setEnabled(not exporting)
@@ -279,7 +292,10 @@ class TfsBugExportDialog(QDialog):
             return
         area, iteration, overwrite = self.area.currentText(), self.iteration.currentText(), self.overwrite.isChecked()
         store.remember_paths(self.db, area, iteration)
+        store.remember_field_values(self.db, "bug", self.required.texts())
         items = [replace(self.bugs[i].item, as_new=i in self.as_new) for i in ids]
+        first_new = next((item for item in items if item.tfs_id is None or item.as_new), None)
+        extra = {} if self.required.problem() else self.required.values()  # also for one that TFS deleted
         claimed = tfs_bug_exports.claimed_ids(self.db, self.connection)
         self.results = {}
         self._sending = list(ids)
@@ -289,9 +305,14 @@ class TfsBugExportDialog(QDialog):
         self.busy = "export"
         self.message.setText(f"Exporting {len(ids)} bug{'s' if len(ids) != 1 else ''}…")
         self._update()
-        self.worker.start("export", lambda: bug_export.export_all(
-            self.client, self.target, items, area, iteration, overwrite, claimed, self.worker.progress.emit,
-            self.worker.stop.is_set))
+
+        def work() -> list | None:
+            if first_new and (needed := bug_export.still_missing(self.client, self.target, first_new, area, iteration,
+                                                                 extra)):
+                return needed
+            bug_export.export_all(self.client, self.target, items, area, iteration, overwrite, claimed,
+                                  self.worker.progress.emit, self.worker.stop.is_set, extra)
+        self.worker.start("export", work)
 
     def _bug_done(self, result: bug_export.BugResult) -> None:
         i = result.step_id
@@ -321,11 +342,16 @@ class TfsBugExportDialog(QDialog):
                     combo.addItems(names)
                     combo.setCurrentIndex(max(0, combo.findText(last or "", Qt.MatchFlag.MatchExactly)))
                 self.message.setText("")
+                self.required.add(result.required)
         else:
             for i in self._sending:
                 self._show_state(i)
             self._sending = []
-            self._show_summary(error)
+            if result:
+                self.required.add(result)
+                self.message.setText(f"⚠ {refused_text(result)}")
+            else:
+                self._show_summary(error)
         self._update()
 
     def _show_summary(self, error: TfsError | None) -> None:

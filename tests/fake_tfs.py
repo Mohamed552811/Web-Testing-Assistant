@@ -24,6 +24,9 @@ class FakeTfs:
         self.saved = 0  # writes without validateOnly
         self.items: dict[int, dict] = {}  # what was created: id -> rev, kind, fields, relations
         self.files: dict[str, bytes] = {}  # attachments: ID -> content
+        # Rules of the project: work item type -> {reference name: (name, type, allowed values)}
+        self.required: dict[str, dict[str, tuple]] = {}
+        self.lists_rules = False  # whether a refusal lists every field, or only names the first one
         self.bug_fields = ["Microsoft.VSTS.TCM.ReproSteps", "Microsoft.VSTS.TCM.SystemInfo",
                            "Microsoft.VSTS.Common.Severity", "Microsoft.VSTS.Common.Priority"]
         fake = self
@@ -103,6 +106,8 @@ class FakeTfs:
         if method in ("POST", "PATCH") and route.startswith("workitems/"):
             if handler.headers.get("Content-Type") != "application/json-patch+json":
                 return 415, {"message": "wrong content type"}
+            if refusal := self._broken_rules(route.removeprefix("workitems/"), body):
+                return 400, refusal
             if query.get("validateOnly") == "true":
                 return 200, {"id": 0, "fields": {}}
             self.saved += 1
@@ -152,6 +157,8 @@ class FakeTfs:
         if route == "queries/f2":
             return 200, {"id": "f2", "isFolder": True, "children": [{"id": "q-tree", "path": "Shared Queries/Team/Tree"}]}
         answers = {
+            "fields": [{"referenceName": ref, "name": name, "type": kind} for rules in self.required.values()
+                       for ref, (name, kind, _allowed) in rules.items()],
             "workitemtypes/Bug/states": [{"name": "New"}, {"name": "Resolved"}],
             "workitemtypes": [{"name": "Bug"}, {"name": "Test Case"}, {"name": "Product Backlog Item"}],
             "workitemtypecategories": [
@@ -168,7 +175,27 @@ class FakeTfs:
                                     {"structureType": "iteration", "name": PROJECT,
                                      "children": [{"structureType": "iteration", "name": "Sprint 1"}]}],
         }
+        for kind, rules in self.required.items():
+            answers[f"workitemtypes/{kind}/fields"] += [
+                {"referenceName": ref, "name": name, "alwaysRequired": False,
+                 **({"allowedValues": allowed} if query.get("$expand") == "allowedValues" else {})}
+                for ref, (name, _type, allowed) in rules.items()]
         return (200, {"value": answers[route]}) if route in answers else (404, {"message": f"No route: {route}"})
+
+    def _broken_rules(self, target: str, patch: list[dict]) -> dict | None:
+        """The refusal of a new work item that lacks a required value or has one that is not allowed."""
+        sent = {step["path"].removeprefix("/fields/"): step.get("value") for step in patch}
+        types = {"integer": int, "double": (int, float), "boolean": bool}
+        broken = [(ref, name) for ref, (name, kind, allowed) in self.required.get(target.removeprefix("$"), {}).items()
+                  if sent.get(ref) in (None, "") or (allowed and str(sent[ref]) not in allowed)
+                  or not isinstance(sent[ref], types.get(kind, str))]
+        if not broken:
+            return None
+        more = f" {len(broken) - 1} additional errors occurred during validation of the work item." * (len(broken) > 1)
+        return {"message": f"TF401320: Rule Error for field {broken[0][1]}. Error code: Required, HasValues, "
+                           f"InvalidEmpty.{more}",
+                **({"customProperties": {"RuleValidationErrors": [{"fieldReferenceName": ref} for ref, _n in broken]}}
+                   if self.lists_rules else {})}
 
     def _tested_by(self, item_id: str) -> list[dict]:
         """The other side of the "Tests" links, as the server keeps it."""
