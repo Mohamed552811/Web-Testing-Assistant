@@ -84,7 +84,7 @@ def _view(row: ScenarioPicture) -> PictureView:
     return PictureView(row.id, row.position, row.file_name, row.mime, row.width, row.height, row.size, row.caption)
 
 
-def _replace(orm, drafts: list[PictureDraft], scenario_id: int | None = None, item_id: int | None = None) -> None:
+def replace(orm, drafts: list[PictureDraft], scenario_id: int | None = None, item_id: int | None = None) -> None:
     check_all(drafts)
     for row in _rows(orm, scenario_id, item_id):
         orm.delete(row)
@@ -116,7 +116,7 @@ def drafts_for_scenario(db: Database, scenario_id: int) -> list[PictureDraft]:
 
 def replace_for_scenario(db: Database, scenario_id: int, drafts: list[PictureDraft]) -> None:
     with db.Session.begin() as orm:
-        _replace(orm, drafts, scenario_id=scenario_id)
+        replace(orm, drafts, scenario_id=scenario_id)
 
 
 def counts(db: Database, scenario_ids: list[int]) -> dict[int, int]:
@@ -160,16 +160,16 @@ def drafts_for_item(db: Database, item_id: int) -> list[PictureDraft]:
 
 def replace_for_item(db: Database, item_id: int, drafts: list[PictureDraft]) -> None:
     with db.Session.begin() as orm:
-        _replace(orm, drafts, item_id=item_id)
+        replace(orm, drafts, item_id=item_id)
 
 
 def copy_scenario_to_item(orm, scenario_id: int, item_id: int) -> None:
     """Inside a library transaction: the item gets the scenario's pictures (replacing its own)."""
-    _replace(orm, _drafts(orm, scenario_id=scenario_id), item_id=item_id)
+    replace(orm, _drafts(orm, scenario_id=scenario_id), item_id=item_id)
 
 
 def copy_item_to_scenario(orm, item_id: int, scenario_id: int) -> None:
-    _replace(orm, _drafts(orm, item_id=item_id), scenario_id=scenario_id)
+    replace(orm, _drafts(orm, item_id=item_id), scenario_id=scenario_id)
 
 
 # --- runs -------------------------------------------------------------------------------------------

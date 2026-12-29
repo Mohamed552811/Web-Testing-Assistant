@@ -3,8 +3,8 @@
 
 from html import escape
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -30,6 +30,7 @@ from wta.db import Database
 from wta.db import designer_content as content
 from wta.db import workbooks as wb
 from wta.designer.search import content_problem
+from wta.tfs.backlogs import BacklogLink
 
 THUMBNAIL = QSize(168, 105)
 
@@ -78,6 +79,7 @@ class BacklogPanel(QWidget):
     generate_requested = Signal()
     history_requested = Signal()
     cancel_requested = Signal()
+    edit_tfs_id_requested = Signal()
 
     def __init__(self, db: Database, parent=None) -> None:
         super().__init__(parent)
@@ -92,6 +94,22 @@ class BacklogPanel(QWidget):
         self.notice.setWordWrap(True)
         self.notice.setProperty("badge", "warn")
         self.notice.hide()
+        self.tfs_label = QLabel()
+        self.tfs_label.setWordWrap(True)
+        self.tfs_label.setTextFormat(Qt.TextFormat.PlainText)  # text from the server
+        self.tfs_button = QPushButton("Open in TFS")
+        icons.set_icon(self.tfs_button, "eye")
+        self.tfs_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.tfs_url)))
+        tfs_row = QHBoxLayout()
+        tfs_row.addWidget(self.tfs_label, 1)
+        self.tfs_id_button = QPushButton("Edit TFS ID…")
+        self.tfs_id_button.setToolTip("Type the work item ID of this backlog, when the workbook has none or a "
+                                      "wrong one.")
+        icons.set_icon(self.tfs_id_button, "pencil")
+        self.tfs_id_button.clicked.connect(self.edit_tfs_id_requested)
+        tfs_row.addWidget(self.tfs_button)
+        tfs_row.addWidget(self.tfs_id_button)
+        self.show_tfs(None, "")
         self.description = QTextBrowser()
         self.description.setAccessibleName("Backlog description")
         self.description.setMaximumHeight(130)
@@ -168,6 +186,7 @@ class BacklogPanel(QWidget):
         layout = QVBoxLayout(body)
         layout.addWidget(self.heading)
         layout.addWidget(self.notice)
+        layout.addLayout(tfs_row)
         layout.addWidget(self.description)
         layout.addWidget(_list_box("Pictures (sent to Claude in this order)", self.pictures, self.attach_button,
                                    self.detach_button, self.left_button, self.right_button, self.view_button))
@@ -223,6 +242,16 @@ class BacklogPanel(QWidget):
             lines = "".join(f"<p><b>{escape(cell)}</b> {escape(text)}</p>" for cell, text in b.text_blocks)
             self.description.setHtml(f"<p style='color:gray'>{escape(where)}</p>{lines or '<p><i>No text.</i></p>'}")
         self.refresh()
+
+    def show_tfs(self, link: BacklogLink | None, url: str, connected: bool = False) -> None:
+        """The work item found for the shown backlog; nothing without a TFS connection."""
+        self.tfs_url = url
+        parts = [f"TFS {link.tfs_id}: {link.title}", link.kind, link.state] if link and link.tfs_id else ["TFS"]
+        text = " · ".join(p for p in parts if p)
+        self.tfs_label.setText(f"⚠ {text} — {link.problem}" if link and link.problem else text)
+        self.tfs_label.setVisible(link is not None)
+        self.tfs_button.setVisible(bool(url))
+        self.tfs_id_button.setVisible(connected and self.backlog is not None)
 
     def refresh(self) -> None:
         """Reload pictures, notes and context of the shown backlog."""

@@ -47,6 +47,7 @@ from wta.housekeeping_dialog import HousekeepingDialog
 from wta.search_dialog import SearchDialog
 from wta.setup_check import SetupDialog
 from wta.trends_dialog import TrendsDialog
+from wta.tfs_dialog import TfsDialog, expiry_reminder
 from wta.browser import BrowserPane, make_profile
 from wta.connection_dialog import ConnectionDialog
 from wta.domain_guard import NavigationGuard
@@ -297,6 +298,9 @@ class MainWindow(QMainWindow):
         self.housekeeping_action = QAction("&Clean up and back up…", self)
         self.housekeeping_action.triggered.connect(self.show_housekeeping)
         tools_menu.addAction(self.housekeeping_action)
+        self.tfs_action = QAction("TFS &connection…", self)
+        self.tfs_action.triggered.connect(self.show_tfs_connection)
+        tools_menu.addAction(self.tfs_action)
         tools_menu.addSeparator()
         tools_menu.addAction(self.settings_action)
 
@@ -515,7 +519,16 @@ class MainWindow(QMainWindow):
             if answer == QMessageBox.StandardButton.Yes:
                 self.edit_workbook_mapping(result.workbook_id, doubtful[0].id)
 
+    def _fill_tfs_ids(self, workbook_id: int) -> None:
+        """Once per workbook uploaded before 1.3.4: reads the stored file, which can take some seconds."""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            workbook_store.fill_tfs_ids(self.db, workbook_id)
+        finally:
+            QApplication.restoreOverrideCursor()
+
     def edit_workbook_mapping(self, workbook_id: int, sheet_id: int | None = None) -> None:
+        self._fill_tfs_ids(workbook_id)
         view = workbook_store.load_workbook(self.db, workbook_id)
         if not view.sheets:
             return
@@ -547,6 +560,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Open workspace", str(exc))
             self._refresh_workbooks()
             return
+        self._fill_tfs_ids(workbook_id)
         self.designer_workspace.set_workbook(workbook_id, f"{view.file_name} ({view.version_label})")
         self.pages.setCurrentWidget(self.designer_workspace)
 
@@ -568,6 +582,9 @@ class MainWindow(QMainWindow):
                                        (tab.site_note_button, "file-plus", None),
                                        (tab.from_library_button, "folder-open", None),
                                        (tab.suggest_button, "message-square", None),
+                                       (tab.tfs_import_button, "arrow-down", None),
+                                       (tab.tfs_comment_button, "message-square", None),
+                                       (tab.tfs_export_button, "arrow-up", None),
                                        (tab.save_library_button, "download", None)):
                 icons.set_icon(button, name, role)
         icons.set_icon(self.run_panel.stop_button, "square", "on-accent")
@@ -976,6 +993,17 @@ class MainWindow(QMainWindow):
         HousekeepingDialog(self.db, default_runs_dir(self.app_dir), self.app_dir, self).exec()
         self.runs_tab.refresh()
 
+    def show_tfs_connection(self) -> None:
+        if TfsDialog(self.db, self.app_dir / "exports", parent=self).exec() == QDialog.DialogCode.Accepted:
+            self.designer_workspace.load_tfs_links()
+            for tab in self.review_tabs:
+                tab.load_tfs_connection()
+
+    def remind_tfs_token(self) -> None:
+        if text := expiry_reminder(self.db):
+            self.statusBar().showMessage(text)  # stays after the snackbar fades
+            snackbar.show(self, text, snackbar.WARNING)
+
     def suggest_scenarios(self) -> None:
         tab = self.scenario_tab
         if tab.session_id is None:
@@ -1228,6 +1256,7 @@ def main(argv: list[str] | None = None) -> int:
     profile.setUrlRequestInterceptor(guard)
     window = MainWindow(db, profile, cdp_port, guard=guard)
     window.show()  # opens on the Launchpad; "Continue where you left off" reopens the last session
+    window.remind_tfs_token()
     try:
         return app.exec()
     finally:

@@ -1,6 +1,7 @@
 """The Test Case Design workspace for one workbook: pick a backlog (sheet, search, list), check what will be
 sent, generate, then edit the test cases and answer the open questions (spec 3.4, 3.5, 8.1)."""
 
+from dataclasses import replace
 from collections.abc import Callable
 from pathlib import Path
 
@@ -39,6 +40,11 @@ from wta.designer.history_dialog import HistoryDialog
 from wta.designer.questions_panel import QuestionsPanel
 from wta.designer.results_panel import ResultsPanel
 from wta.designer.search import find
+from wta.designer.tfs_export_dialog import ExportGroup, TfsExportDialog
+from wta.designer.tfs_id_dialog import EditIconDelegate, TfsIdDialog
+from wta.designer.tfs_links import TfsLinksBar
+from wta.tfs.backlogs import Backlog
+from wta.tfs.cases import CREATED, UPDATED
 
 ALL_SHEETS = -1
 
@@ -75,9 +81,13 @@ class DesignerWorkspace(QWidget):
         icons.set_icon(self.change_button, "folder-open")
         self.export_button = QPushButton("Export…")
         icons.set_icon(self.export_button, "download")
+        self.tfs_export_button = QPushButton("Export to TFS…")
+        icons.set_icon(self.tfs_export_button, "arrow-up")
+        self.tfs_export_button.hide()  # until a TFS connection is saved
         header = QHBoxLayout()
         header.addWidget(self.title, 1)
         header.addWidget(self.export_button)
+        header.addWidget(self.tfs_export_button)
         header.addWidget(self.settings_button)
         header.addWidget(self.change_button)
 
@@ -98,6 +108,8 @@ class DesignerWorkspace(QWidget):
         self.backlogs.setAccessibleName("Backlogs")
         self.backlogs.setWordWrap(True)
         self.backlogs.setSpacing(3)
+        self.edit_icons = EditIconDelegate("Add or edit the TFS ID", self.backlogs)
+        self.backlogs.setItemDelegate(self.edit_icons)
         picker = QWidget()
         left = QVBoxLayout(picker)
         left.setContentsMargins(0, 0, 0, 0)
@@ -106,6 +118,8 @@ class DesignerWorkspace(QWidget):
         left.addLayout(search_row)
         left.addWidget(self.search_message)
         left.addWidget(self.backlogs, 1)
+        self.tfs_links = TfsLinksBar(db, parent=self) if db is not None else QWidget()
+        left.addWidget(self.tfs_links)
 
         # Right: tabs
         self.backlog_panel = BacklogPanel(db, self) if db is not None else QWidget()
@@ -134,7 +148,12 @@ class DesignerWorkspace(QWidget):
         self.search_button.clicked.connect(self.find_backlog)
         self.backlogs.currentItemChanged.connect(lambda current, _prev: self._backlog_chosen(current))
         self.export_button.clicked.connect(self.export)
+        self.tfs_export_button.clicked.connect(self.export_to_tfs)
         if db is not None:
+            self.tfs_links.updated.connect(self._show_tfs_links)
+            self.edit_icons.clicked.connect(
+                lambda index: self.edit_tfs_id(index.data(Qt.ItemDataRole.UserRole)[0]))
+            self.backlog_panel.edit_tfs_id_requested.connect(lambda: self.edit_tfs_id(self.current_backlog_id()))
             self.backlog_panel.history_requested.connect(self.show_history)
             self.results_panel.handoff_requested.connect(self.hand_off)
             self.results_panel.changed.connect(self._update_generation_state)
@@ -165,6 +184,39 @@ class DesignerWorkspace(QWidget):
         self.sheet_combo.blockSignals(False)
         self.search_message.hide()
         self._fill_backlogs()
+        self.load_tfs_links()
+
+    def load_tfs_links(self) -> None:
+        """Also called when the TFS connection was changed."""
+        if self.view is not None:
+            self.tfs_links.set_backlogs([Backlog(b.id, b.tfs_id, b.title) for s in self.view.sheets
+                                         for b in s.backlogs])
+
+    def edit_tfs_id(self, backlog_id: int | None) -> None:
+        if backlog_id is None:
+            return
+        dialog = TfsIdDialog(self.tfs_links, wb.load_backlog(self.db, backlog_id), self)
+        if dialog.exec() == TfsIdDialog.DialogCode.Accepted:
+            self.view = wb.load_workbook(self.db, self.workbook_id)
+            self.load_tfs_links()
+            found = f": {dialog.saved.tfs_id} · {dialog.saved.title}" if dialog.saved else "."
+            snackbar.show(self, f"TFS ID saved{found}")
+        dialog.deleteLater()
+
+    def _show_tfs_links(self) -> None:
+        self.edit_icons.enabled = self.tfs_links.connection is not None
+        self.tfs_export_button.setVisible(self.tfs_links.connection is not None)
+        # Only the texts change: refilling the list would reload the panels and lose what is being typed.
+        for row in range(self.backlogs.count()):
+            item = self.backlogs.item(row)
+            item.setText(self._backlog_text(*item.data(Qt.ItemDataRole.UserRole)))
+        self.backlogs.scheduleDelayedItemsLayout()  # the texts and the pencil change the rows' heights
+        self._show_tfs_item(self.current_backlog_id())
+
+    def _show_tfs_item(self, backlog_id: int | None) -> None:
+        link = self.tfs_links.links.get(backlog_id)
+        self.backlog_panel.show_tfs(link, self.tfs_links.url(backlog_id) if link else "",
+                                    self.tfs_links.connection is not None)
 
     def _scope(self) -> int | None:
         data = self.sheet_combo.currentData()
@@ -186,16 +238,7 @@ class DesignerWorkspace(QWidget):
             if scope is not None and sheet.id != scope:
                 continue
             for b in sheet.backlogs:
-                prefix = f"{sheet.name} · " if scope is None else ""
-                repeat = f" ({b.occurrence})" if b.occurrence > 1 else ""
-                flags = []
-                if not b.text_blocks and not b.images:
-                    flags.append("no content")
-                if b.unfinished:
-                    flags.append("unfinished")
-                item = QListWidgetItem(f"{prefix}#{b.number}{repeat}  {b.title}\n"
-                                       f"{len(b.text_blocks)} text · {len(b.images)} picture(s)"
-                                       + (f" · ⚠ {', '.join(flags)}" if flags else ""))
+                item = QListWidgetItem(self._backlog_text(b.id, sheet.id))
                 item.setData(Qt.ItemDataRole.UserRole, (b.id, sheet.id))
                 self.backlogs.addItem(item)
         self.backlogs.blockSignals(False)
@@ -205,6 +248,24 @@ class DesignerWorkspace(QWidget):
             self.backlogs.setCurrentRow(row)
         else:
             self._backlog_chosen(None)
+
+    def _backlog_text(self, backlog_id: int, sheet_id: int) -> str:
+        sheet = next(s for s in self.view.sheets if s.id == sheet_id)
+        b = next(b for b in sheet.backlogs if b.id == backlog_id)
+        prefix = f"{sheet.name} · " if self._scope() is None else ""
+        repeat = f" ({b.occurrence})" if b.occurrence > 1 else ""
+        flags = []
+        if not b.text_blocks and not b.images:
+            flags.append("no content")
+        if b.unfinished:
+            flags.append("unfinished")
+        link = self.tfs_links.links.get(backlog_id)
+        tfs = ""
+        if link:  # on its own line: the list is narrow
+            tfs = f"\nTFS: {link.state}" if not link.problem else \
+                "\n⚠ check TFS link" if link.tfs_id else "\n⚠ not in TFS" if link.asked_id else "\n⚠ no TFS ID"
+        return (f"{prefix}#{b.number}{repeat}  {b.title}\n{len(b.text_blocks)} text · {len(b.images)} picture(s)"
+                + (f" · ⚠ {', '.join(flags)}" if flags else "") + tfs)
 
     def current_backlog_id(self) -> int | None:
         item = self.backlogs.currentItem()
@@ -252,6 +313,7 @@ class DesignerWorkspace(QWidget):
         backlog_id = item.data(Qt.ItemDataRole.UserRole)[0] if item else None
         sheet = self._sheet_of(backlog_id) if backlog_id is not None else None
         self.backlog_panel.show_backlog(backlog_id, self.workbook_id, sheet.name if sheet else "")
+        self._show_tfs_item(backlog_id)
         backlog = self.backlog_panel.backlog
         self.results_panel.show_backlog(backlog_id, backlog.number if backlog else "", designer_settings.load(self.db))
         self.questions_panel.show_backlog(backlog_id)
@@ -405,6 +467,29 @@ class DesignerWorkspace(QWidget):
             return
         self.write_export(target, fmt, entries, settings, per_backlog, dialog.tag())
 
+    def export_to_tfs(self) -> None:
+        if self.view is None or self.tfs_links.connection is None:
+            return
+        groups = []
+        for sheet in self.view.sheets:
+            for b in sheet.backlogs:
+                cases = content.current_cases(self.db, b.id)
+                if cases:
+                    groups.append(ExportGroup(f"{sheet.name} · #{b.number}  {b.title}", b.id,
+                                              self.tfs_links.links.get(b.id), cases))
+        if not groups:
+            QMessageBox.information(self, "Export to TFS", "No backlog of this workbook has test cases yet.")
+            return
+        dialog = TfsExportDialog(self.tfs_links, groups, self.current_backlog_id(),
+                                 {c.row_id for c in self.results_panel.selected_cases()}, self)
+        dialog.exec()
+        if dialog.results:
+            content.log_export(self.db, self.tester_name(), "tfs", {
+                "workbook_id": self.workbook_id, "results": [[r.row_id, r.status, r.tfs_id] for r in dialog.results]})
+            done = sum(r.status in (CREATED, UPDATED) for r in dialog.results)
+            self.status_message.emit(f"Exported {done} test case(s) to TFS.")
+        dialog.deleteLater()
+
     def write_export(self, target: Path, fmt: str, entries, settings, per_backlog: bool, tag: str) -> list[Path]:
         try:
             written = exporter.export(target, fmt, entries, settings, per_backlog)
@@ -466,7 +551,8 @@ class DesignerWorkspace(QWidget):
             return
         if kind == SCENARIOS:
             source = f"{self.view.file_name} ({self.view.version_label})"
-            items = library.add_items(self.db, [handoff.scenario_input(c.data, source) for c in cases])
+            items = library.add_items(self.db, [replace(handoff.scenario_input(c.data, source),
+                                                          designer_case_id=c.row_id) for c in cases])
             # Each scenario carries its backlog's screenshots, so Claude sees the same screens during the run.
             screenshots: dict[int, list] = {}
             for item, case in zip(items, cases):

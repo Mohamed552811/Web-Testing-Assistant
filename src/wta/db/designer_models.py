@@ -74,6 +74,8 @@ class BacklogItem(Base):
     first_row: Mapped[int] = mapped_column(Integer)
     last_row: Mapped[int] = mapped_column(Integer)
     content_hash: Mapped[str] = mapped_column(String(64), default="")
+    tfs_id: Mapped[int | None] = mapped_column(Integer)  # from the sheet's TFS ID column
+    tfs_id_manual: Mapped[int | None] = mapped_column(Integer)  # typed by the user; wins over the sheet
 
     sheet: Mapped[Sheet] = relationship(back_populates="backlogs")
     text_blocks: Mapped[list["BacklogTextBlock"]] = relationship(

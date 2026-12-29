@@ -21,15 +21,17 @@ class ItemInput:
     scenario: ScenarioInput | None = None
     page: SmokePageInput | None = None
     source: str = ""
+    designer_case_id: int | None = None  # only used when the item is made
 
     def cleaned(self) -> "ItemInput":
         if (self.scenario is None) == (self.page is None):
             raise ValueError("A library item is either a scenario or a smoke page.")
         return ItemInput(self.scenario.cleaned() if self.scenario else None,
-                         self.page.cleaned() if self.page else None, self.source.strip()[:300])
+                         self.page.cleaned() if self.page else None, self.source.strip()[:300],
+                         self.designer_case_id)
 
 
-def _fill(item: LibraryItem, data: ItemInput) -> None:
+def fill(item: LibraryItem, data: ItemInput) -> None:
     if data.scenario is not None:
         item.kind, item.name = ScenarioKind.SCENARIO, data.scenario.name
         item.test_steps, item.expected_result = data.scenario.steps, data.scenario.expected_result
@@ -47,8 +49,8 @@ def add_items(db: Database, items: list[ItemInput]) -> list[LibraryItem]:
     rows = []
     with db.Session.begin() as orm:
         for data in cleaned:
-            row = LibraryItem(source=data.source)
-            _fill(row, data)
+            row = LibraryItem(source=data.source, designer_case_id=data.designer_case_id)
+            fill(row, data)
             orm.add(row)
             rows.append(row)
     return rows
@@ -60,7 +62,7 @@ def update_item(db: Database, item_id: int, data: ItemInput) -> LibraryItem:
         row = _get(orm, LibraryItem, item_id)
         if (data.page is not None) != (row.kind == ScenarioKind.SMOKE):
             raise ValueError("A scenario stays a scenario and a smoke page stays a smoke page.")
-        _fill(row, data)
+        fill(row, data)
     return row
 
 
@@ -104,13 +106,34 @@ def save_scenario(db: Database, scenario_id: int) -> tuple[LibraryItem, bool]:
         row = orm.get(LibraryItem, scenario.template_id) if scenario.template_id is not None else None
         created = row is None
         if created:
-            row = LibraryItem()
+            row = LibraryItem(tfs_bug_id=scenario.tfs_bug_id, designer_case_id=scenario.designer_case_id)
             orm.add(row)
-        _fill(row, data)
+        fill(row, data)
         orm.flush()
         scenario.template_id = row.id
         pictures.copy_scenario_to_item(orm, scenario.id, row.id)  # the item gets the scenario's pictures
     return row, created
+
+
+def add_one(orm, session_id: int, batch: int, item: LibraryItem) -> Scenario:
+    """Inside a transaction: a new scenario or smoke page in the batch, made from the item, with its pictures.
+    Raises BatchFullError."""
+    scenario = Scenario(session_id=session_id, batch_number=batch, kind=item.kind, name=item.name,
+                        position=_next_position(orm, session_id, batch, item.kind), template_id=item.id,
+                        tfs_bug_id=item.tfs_bug_id, designer_case_id=item.designer_case_id)
+    if item.kind == ScenarioKind.SMOKE:
+        scenario.goal = f"Smoke test of {item.url}"
+        scenario.smoke_page = SmokePage(page_name=item.name, url=item.url, how_to_reach=item.how_to_reach,
+                                        login_needed=item.login_needed, page_information=item.page_information,
+                                        expected_elements=item.expected_elements)
+    else:
+        scenario.test_steps = item.test_steps or None
+        scenario.expected_result = item.expected_result or None
+        scenario.test_data = item.test_data
+    orm.add(scenario)
+    orm.flush()  # the next position counts this one
+    pictures.copy_item_to_scenario(orm, item.id, scenario.id)
+    return scenario
 
 
 def add_to_batch(db: Database, session_id: int, batch: int, item_ids: list[int],
@@ -122,20 +145,5 @@ def add_to_batch(db: Database, session_id: int, batch: int, item_ids: list[int],
             raise ValueError("Add scenarios on the Scenarios tab and smoke pages on the Smoke test tab.")
         added = []
         for item in items:
-            position = _next_position(orm, session_id, batch, kind)  # raises BatchFullError when full
-            scenario = Scenario(session_id=session_id, batch_number=batch, position=position, kind=kind,
-                                name=item.name, template_id=item.id)
-            if kind == ScenarioKind.SMOKE:
-                scenario.goal = f"Smoke test of {item.url}"
-                scenario.smoke_page = SmokePage(page_name=item.name, url=item.url, how_to_reach=item.how_to_reach,
-                                                login_needed=item.login_needed, page_information=item.page_information,
-                                                expected_elements=item.expected_elements)
-            else:
-                scenario.test_steps = item.test_steps or None
-                scenario.expected_result = item.expected_result or None
-                scenario.test_data = item.test_data
-            orm.add(scenario)
-            orm.flush()  # the next position counts this one
-            pictures.copy_item_to_scenario(orm, item.id, scenario.id)
-            added.append(scenario)
+            added.append(add_one(orm, session_id, batch, item))
     return added

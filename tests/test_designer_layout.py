@@ -4,7 +4,7 @@ import json
 import unittest
 from pathlib import Path
 
-from wta.designer.layout import BLOCK, TABLE, UNKNOWN, Mapping, analyze_workbook, number_key
+from wta.designer.layout import BLOCK, TABLE, UNKNOWN, Mapping, analyze_workbook, number_key, tfs_id_of
 from wta.designer.xlsx_reader import WorkbookError, col_number, image_info, read_workbook
 
 try:
@@ -174,6 +174,45 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(summary(sheet), [("5", "Title", 1, 2, ["D2"], [])])  # ends at the last filled row in range
         self.assertEqual(Mapping.from_json(mapping.to_json()), mapping)
         self.assertIn("number in column C", mapping.describe())
+
+    def test_tfs_id_column_left_of_the_number(self):
+        """Like the real workbooks: status, TFS ID, number, title. New backlogs have no ID yet."""
+        cells = {}
+        for i, tfs_id in enumerate([324702, 324703, None, None, None, None]):
+            row = 1 + i * 3
+            cells |= {f"A{row}": "wt", f"C{row}": i + 1, f"D{row}": f"Title {i}", f"D{row + 1}": "Text."}
+            if tfs_id:
+                cells[f"B{row}"] = tfs_id
+        sheet = self.analyze(SheetSpec("SO", cells)).sheets[0]
+        self.assertEqual((sheet.mapping.number_col, sheet.mapping.tfs_id_col), (3, 2))
+        self.assertEqual([b.number for b in sheet.backlogs], ["1", "2", "3", "4", "5", "6"])
+        self.assertEqual([b.tfs_id for b in sheet.backlogs], [324702, 324703, None, None, None, None])
+        self.assertIn("TFS ID in B", sheet.mapping.describe())
+
+    def test_counting_numbers_are_not_guessed_to_be_tfs_ids(self):
+        cells = {"A1": 1, "B1": "One", "B2": "Text.", "A3": 2, "B3": "Two", "B4": "Text."}
+        sheet = self.analyze(SheetSpec("S", cells)).sheets[0]
+        self.assertEqual((sheet.mapping.tfs_id_col, [b.tfs_id for b in sheet.backlogs]), (None, [None, None]))
+        chosen = Mapping(BLOCK, number_col=1, tfs_id_col=1)  # unless the user says so
+        sheet = self.analyze(SheetSpec("S", cells), mappings={"S": chosen}).sheets[0]
+        self.assertEqual([b.tfs_id for b in sheet.backlogs], [1, 2])
+
+    def test_repeated_large_numbers_are_not_tfs_ids(self):
+        cells = {"A1": 2024, "B1": 1, "C1": "One", "C2": "Text.", "A3": 2024, "B3": 2, "C3": "Two", "C4": "Text."}
+        self.assertIsNone(self.analyze(SheetSpec("S", cells)).sheets[0].mapping.tfs_id_col)
+
+    def test_tfs_id_header_in_a_table(self):
+        cells = {"A1": "No", "B1": "Title", "C1": "Description", "D1": "TFS ID",
+                 "A2": 1, "B2": "Login", "C2": "Signs in.", "D2": 324702,
+                 "A3": 2, "B3": "Logout", "C3": "Signs out."}
+        sheet = self.analyze(SheetSpec("T", cells)).sheets[0]
+        self.assertEqual((sheet.layout, sheet.mapping.number_col, sheet.mapping.tfs_id_col), (TABLE, 1, 4))
+        self.assertEqual([b.tfs_id for b in sheet.backlogs], [324702, None])
+        self.assertEqual([[t.text for t in b.text_blocks] for b in sheet.backlogs], [["Signs in."], ["Signs out."]])
+
+    def test_only_plain_numbers_are_tfs_ids(self):
+        self.assertEqual([tfs_id_of(v) for v in ("5", " 05 ", 5.0, "BL-5", "5.1", "0", "", "99999999999", True)],
+                         [5, 5, 5, None, None, None, None, None, None])
 
     def test_image_labels_across_sheets(self):
         analysis = self.analyze(SheetSpec("Main", {"A1": 1, "B1": "T"}, [Pic("B2", png(seed=1)), Pic("B3", png(seed=2))]),

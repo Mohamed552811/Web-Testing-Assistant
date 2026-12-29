@@ -217,6 +217,7 @@ class WorkspaceHandOffTests(HandOffBase):
         items = library.list_items(self.db, ScenarioKind.SCENARIO)
         self.assertEqual(len(items), 3)
         self.assertTrue(all(i.source.startswith("Test Case Designer: Orders v1.xlsx") for i in items))
+        self.assertTrue(all(i.designer_case_id for i in items))  # its bugs link to the exported test case
 
     def test_dialog(self):
         dialog = HandOffDialog("smoke", 0, ["regression", "smoke"], "Smoke – X", [(5, "Old run")],

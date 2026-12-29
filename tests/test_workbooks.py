@@ -3,10 +3,13 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from wta.db import Database
 from wta.db import workbooks as wb
+from wta.db.designer_models import Sheet
 from wta.designer.layout import BLOCK, Mapping
 from wta.designer.xlsx_reader import WorkbookError
 
@@ -96,6 +99,58 @@ class WorkbookStoreTests(unittest.TestCase):
         reset = wb.apply_mapping(self.db, main.id, None)
         self.assertFalse(reset.manual)
         self.assertEqual([b.number for b in reset.backlogs], ["1", "2", "3"])
+
+    def with_ids(self):
+        cells = {"B1": 324702, "C1": 1, "D1": "Login", "D2": "Sign in.",
+                 "B4": 324703, "C4": 2, "D4": "Logout", "D5": "Sign out.", "C7": 3, "D7": "Help", "D8": "Help text."}
+        result = wb.import_workbook(self.db, self.write("Ids.xlsx", [SheetSpec("Main", cells, [Pic("D3", png(seed=1))])]))
+        return wb.load_workbook(self.db, result.workbook_id)
+
+    def ids(self, view):
+        return [(b.id, b.number, b.tfs_id) for b in wb.load_workbook(self.db, view.id).sheets[0].backlogs]
+
+    def test_workbooks_stored_before_the_tfs_id_column_are_filled(self):
+        view = self.with_ids()
+        expected = self.ids(view)
+        self.assertEqual([e[1:] for e in expected], [("1", 324702), ("2", 324703), ("3", None)])
+        with self.db.Session.begin() as orm:  # as an older version stored it
+            stored = orm.get(Sheet, view.sheets[0].id)
+            stored.mapping = {k: v for k, v in stored.mapping.items() if k != "tfs_id_col"}
+            for item in stored.backlogs:
+                item.tfs_id = None
+        wb.fill_tfs_ids(self.db, view.id)
+        self.assertEqual(self.ids(view), expected)  # the same rows, so their test cases stay
+        self.assertEqual(wb.load_workbook(self.db, view.id).sheets[0].mapping.tfs_id_col, 2)
+        with mock.patch.object(wb, "read_workbook") as read:
+            wb.fill_tfs_ids(self.db, view.id)
+        read.assert_not_called()
+
+    def test_changing_only_the_tfs_id_column_keeps_the_backlogs(self):
+        view = self.with_ids()
+        main = view.sheets[0]
+        rows = [b.id for b in main.backlogs]
+        changed = wb.apply_mapping(self.db, main.id, replace(main.mapping, tfs_id_col=None))
+        self.assertEqual([(b.id, b.tfs_id) for b in changed.backlogs], [(i, None) for i in rows])
+        self.assertTrue(changed.manual)
+        back = wb.apply_mapping(self.db, main.id, replace(main.mapping, tfs_id_col=2))
+        self.assertEqual([(b.id, b.tfs_id) for b in back.backlogs], list(zip(rows, (324702, 324703, None))))
+
+    def test_a_typed_tfs_id_wins_and_survives_a_new_mapping(self):
+        view = self.with_ids()
+        main = view.sheets[0]
+        wb.set_manual_tfs_id(self.db, main.backlogs[2].id, 400000)
+        self.assertEqual([i[2] for i in self.ids(view)], [324702, 324703, 400000])
+        rebuilt = wb.apply_mapping(self.db, main.id, replace(main.mapping, title_col=4))
+        self.assertEqual([b.tfs_id for b in rebuilt.backlogs], [324702, 324703, 400000])
+        wb.set_manual_tfs_id(self.db, rebuilt.backlogs[2].id, None)
+        self.assertEqual([i[2] for i in self.ids(view)], [324702, 324703, None])
+
+    def test_a_typed_tfs_id_follows_to_the_next_version(self):
+        first = wb.load_workbook(self.db, wb.import_workbook(self.db, self.write("B v1.xlsx", sheet())).workbook_id)
+        wb.set_manual_tfs_id(self.db, first.sheets[0].backlogs[1].id, 400000)
+        second = wb.import_workbook(self.db, self.write("B v2.xlsx", sheet(title_two="Log out")))
+        ids = [b.tfs_id for b in wb.load_workbook(self.db, second.workbook_id).sheets[0].backlogs]
+        self.assertEqual(ids, [None, 400000, None])
 
     def test_pictures_are_many_to_many(self):
         result = wb.import_workbook(self.db, self.write("B.xlsx", sheet()))
