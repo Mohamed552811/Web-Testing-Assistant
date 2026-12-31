@@ -1,4 +1,4 @@
-"""Clean up old run folders, and back up or restore the database."""
+"""Clean up old run folders and links to TFS, and back up or restore the database."""
 
 from pathlib import Path
 
@@ -20,8 +20,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from wta.db import pictures
 from wta import housekeeping as hk
+from wta.db import pictures
+from wta.db import tfs
 from wta.db.database import Database
 
 
@@ -60,6 +61,16 @@ class HousekeepingDialog(QDialog):
         note.setProperty("muted", True)
         runs_layout.addWidget(note)
 
+        # Links to TFS
+        self.links = QLabel()
+        self.links.setWordWrap(True)
+        self.forget_button = QPushButton("Forget links…")
+        links_row = QHBoxLayout()
+        links_row.addWidget(self.links, 1)
+        links_row.addWidget(self.forget_button)
+        self.links_box = QGroupBox("Links to TFS")
+        self.links_box.setLayout(links_row)
+
         # Backups
         self.backups = QListWidget()
         self.backups.setFixedHeight(140)
@@ -84,6 +95,7 @@ class HousekeepingDialog(QDialog):
         close.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addWidget(runs_box)
+        layout.addWidget(self.links_box)
         layout.addWidget(backup_box)
         layout.addWidget(close)
 
@@ -91,12 +103,14 @@ class HousekeepingDialog(QDialog):
         self.days.valueChanged.connect(lambda _v: self._clear_found())
         self.keep_latest.toggled.connect(lambda _v: self._clear_found())
         self.remove_button.clicked.connect(self.remove)
+        self.forget_button.clicked.connect(self.forget_links)
         self.backup_button.clicked.connect(self.back_up)
         self.restore_button.clicked.connect(self.restore)
         self.open_button.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.data_dir / hk.BACKUP_DIR))))
         self.backups.itemSelectionChanged.connect(self._update)
         self._show_disk()
+        self._show_links()
         self._load_backups()
         self._clear_found()
 
@@ -106,6 +120,24 @@ class HousekeepingDialog(QDialog):
         attached = (f" Pictures attached to scenarios: {count} ({hk.human_size(picture_bytes)}, kept in the database "
                     "and in backups).") if count else ""
         self.disk.setText(f"The runs folder uses {hk.human_size(size)}.{attached}")
+
+    def _show_links(self) -> None:
+        counts = tfs.link_counts(self.db)
+        self.links_box.setVisible(bool(counts))
+        self.links.setText("The app remembers the TFS items of: "
+                           + ", ".join(f"{name} ({count})" for name, count in counts.items()) + ".")
+
+    def forget_links(self) -> None:
+        answer = QMessageBox.warning(
+            self, "Forget links to TFS",
+            "Forget which test cases, bugs and backlog items are in TFS?\n\nYour scenarios, pages, test cases and bugs "
+            "stay, and nothing changes in TFS. But exporting the same test cases or bugs again can then make second "
+            "copies there, and results can no longer be sent to the imported bugs. This cannot be undone, except by "
+            "restoring a backup.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+        if answer == QMessageBox.StandardButton.Yes:
+            tfs.forget_links(self.db)
+            self._show_links()
 
     def _clear_found(self) -> None:
         self.found = []

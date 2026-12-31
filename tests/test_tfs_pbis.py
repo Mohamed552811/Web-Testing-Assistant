@@ -2,6 +2,7 @@
 
 import unittest
 from dataclasses import replace
+from pathlib import Path
 from unittest import mock
 
 try:
@@ -16,7 +17,7 @@ except ImportError:  # run as tests.<module>
     from tests.test_tfs_bugs import FILE, PNG, AppCase
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDialog, QMessageBox
 
 from wta.db import library, pictures, tfs_pbis
 from wta.db import scenarios as sc
@@ -25,6 +26,7 @@ from wta.db import tfs as store
 from wta.db import tfs_bug_exports as exports
 from wta.db.models import ScenarioKind
 from wta.db.pictures import PictureDraft
+from wta.housekeeping_dialog import HousekeepingDialog
 from wta.prompt import RunContext, SmokeContext, build_prompt
 from wta.scenario_tab import ScenarioTab
 from wta.tfs import bug_export, bugs, cases, pbis
@@ -327,6 +329,33 @@ class BugLinkTests(ExportCase):
         dialog._items[self.smoke_step.id].setCheckState(0, Qt.CheckState.Checked)
         self.run_export(dialog)
         self.assertEqual([(bug_export.RELATED, "201")], self.links())
+
+    def test_clean_up_forgets_only_the_links(self):
+        self.run_export(self.dialog())
+        self.assertEqual({"exported bugs": 1, "imported backlog items": 1}, store.link_counts(self.db))
+        dialog = HousekeepingDialog(self.db, Path(self.tmp.name) / "runs", Path(self.tmp.name))
+        self.addCleanup(dialog.deleteLater)
+        self.assertIn("exported bugs (1), imported backlog items (1)", dialog.links.text())
+        buttons = QMessageBox.StandardButton
+        with mock.patch.object(QMessageBox, "warning", return_value=buttons.Cancel):
+            dialog.forget_button.click()
+        self.assertEqual(2, len(store.link_counts(self.db)))
+        written = self.server.saved
+        with mock.patch.object(QMessageBox, "warning", return_value=buttons.Yes):
+            dialog.forget_button.click()
+        self.assertTrue(dialog.links_box.isHidden())
+        self.assertEqual({}, store.link_counts(self.db))
+        (page,) = sc.batch_scenarios(self.db, self.session.id, 1, SMOKE)
+        self.assertEqual((None, PAGE), (page.tfs_pbi_id, sc.SmokePageInput.of(page.smoke_page)))
+        self.assertEqual("Tax is missing", sc.scenario_steps(self.db, page.id)[0].bugs[0].title)
+        self.assertEqual(1, len(library.list_items(self.db, SMOKE)))
+        self.assertEqual(written, self.server.saved)
+        self.assertIsNotNone(store.load(self.db))
+
+    def test_removing_the_connection_keeps_the_links(self):
+        self.run_export(self.dialog())
+        store.remove(self.db)
+        self.assertEqual({"exported bugs": 1, "imported backlog items": 1}, store.link_counts(self.db))
 
     def test_other_bugs_do_not_show_it(self):
         dialog = self.dialog(ScenarioKind.SCENARIO)

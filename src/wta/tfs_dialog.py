@@ -315,11 +315,12 @@ class TfsDialog(QDialog):
         self.accept()
 
     def _remove(self) -> None:
-        answer = QMessageBox.question(self, "Remove connection",
-                                      "Remove the TFS connection and delete its token from this PC?\n\n"
-                                      "Nothing changes in TFS. The token itself stays valid there until it expires "
-                                      "or you revoke it.")
-        if answer != QMessageBox.StandardButton.Yes:
+        text = ("Remove the TFS connection and delete its token from this PC?\n\nNothing changes in TFS. The token "
+                "itself stays valid there until it expires or you revoke it.")
+        if store.link_counts(self.db):
+            text += ("\n\nThe app keeps which test cases and bugs are already in TFS, so that exporting them after you "
+                     "connect again updates them. Tools → Clean up and back up can forget that too.")
+        if QMessageBox.question(self, "Remove connection", text) != QMessageBox.StandardButton.Yes:
             return
         try:
             self.vault.remove()

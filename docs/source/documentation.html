@@ -83,6 +83,7 @@
   .toc li .t { white-space: nowrap; }
   .toc li .dots { flex: 1; border-bottom: 1px dotted #B9C0C7; margin: 0 2mm; transform: translateY(-1mm); }
   .toc li .pg { min-width: 7mm; text-align: right; }
+  .toc li { line-height: 1.38; }
 </style>
 </head>
 <body>
@@ -97,10 +98,11 @@
       tests your web application in a built-in browser, step by step, while you review every result before it counts.</p>
   </div>
   <div class="meta">
-    <b>Version</b> 1.1.5 (pre-release) &nbsp;·&nbsp; <b>Date</b> October 2026 &nbsp;·&nbsp; <b>Platform</b> Windows 10 and 11<br>
+    <b>Version</b> <span class="version"></span> &nbsp;·&nbsp; <b>Date</b> December 2026 &nbsp;·&nbsp; <b>Platform</b> Windows 10 and 11<br>
     <b>Source</b> github.com/Mohamed552811/Web-Testing-Assistant<br>
     All screenshots in this document were taken from the app itself: real test runs against the local test pages
-    that ship with the project, and a real test case generation from a small demo workbook.
+    that ship with the project, and a real test case generation from a small demo workbook. The TFS pictures use a
+    stand-in server with made-up data.
   </div>
 </section>
 
@@ -139,6 +141,7 @@ Markdown.</p>
   <tr><td class="k">Reviewing</td><td>Status badges, filters, step cards, screenshots with the failing element marked, editable bug reports, keyboard shortcuts, site notes for the next run.</td></tr>
   <tr><td class="k">Evidence</td><td>Console errors, failed requests and page load times recorded by the app on every step; reports in Excel (Azure DevOps column names), Word, PDF and Markdown.</td></tr>
   <tr><td class="k">Regression</td><td>A scenario library, import from Excel/CSV and Azure DevOps exports, test data variables, run history and comparison with the previous run of the same test, trends per site.</td></tr>
+  <tr><td class="k">TFS</td><td>Retest bugs and smoke test backlog items from Azure DevOps Server; send test cases, bugs and retest results back.</td></tr>
   <tr><td class="k">Cost and safety</td><td>Runs on your Claude subscription (no API key); usage estimate and automatic pause; model per run type; allowed-domain guard; page content treated as data; test passwords kept out of every file the app writes.</td></tr>
 </table>
 
@@ -323,7 +326,7 @@ set only by your review. Reports use the final status and show Claude's next to 
 
 <h2 id="install-setup"><span class="num">3.2</span>Install with Setup.exe</h2>
 <ol class="steps">
-  <li>Download <b>WebTestingAssistant-Setup-1.1.3.exe</b> from the project's GitHub <i>Releases</i> page (or get it
+  <li>Download <b>WebTestingAssistant-Setup-<span class="version"></span>.exe</b> from the project's GitHub <i>Releases</i> page (or get it
       from whoever built it). Builds of branches and of <code>pre-release</code> are marked <i>Pre-release</i> there;
       see chapter <a class="ref" href="#dev"></a> for the version numbers.</li>
   <li>Double-click it. If Windows SmartScreen warns you, choose <b>More info → Run anyway</b>: the installer is not code-signed.</li>
@@ -424,7 +427,7 @@ more room; neither can be dragged away completely. The buttons at the top right 
 <table>
   <tr><th style="width:24%">Menu</th><th>Items</th></tr>
   <tr><td class="k">Mode</td><td>Test Case Design, Regression Testing, Smoke Testing, Back to Launchpad, Quit (<kbd>Ctrl</kbd>+<kbd>Q</kbd>).</td></tr>
-  <tr><td class="k">Tools</td><td>Search everything, Trends, Clean up and back up, Settings.</td></tr>
+  <tr><td class="k">Tools</td><td>Search everything, Trends, Clean up and back up, TFS connection, Settings.</td></tr>
   <tr><td class="k">Help</td><td>Check setup, About Web Testing Assistant.</td></tr>
 </table>
 <p>Session and browser actions are only used when testing, so they are on the toolbar of Regression and Smoke, not in
@@ -524,6 +527,7 @@ questions are on the next tab.</figcaption></figure>
   <tr><th style="width:28%">Action</th><th>Result</th></tr>
   <tr><td class="k">Export…</td><td>This backlog or the whole workbook, optionally one tag only, as JSON, CSV (UTF-8 with BOM) or Excel ("Test Cases" and "Open Questions" sheets). Columns follow the output preset.</td></tr>
   <tr><td class="k">Create Smoke run… / Create Regression run…</td><td>A manual checklist run of the ticked cases, new or added to an open run (chapter <a class="ref" href="#checklists"></a>).</td></tr>
+  <tr><td class="k">Export to TFS…</td><td>The cases become work items in TFS, once a connection is saved (chapter <a class="ref" href="#tfs"></a>).</td></tr>
   <tr><td class="k">Add as scenarios…</td><td>The cases go into the scenario library; in Regression Testing use <b>Add from library…</b> so Claude Code runs them in the browser.</td></tr>
   <tr><td class="k">Copy as prompt…</td><td>A ready-made prompt with the cases on the clipboard, to paste into Claude for a printable checklist.</td></tr>
 </table>
@@ -621,6 +625,10 @@ never clashes. The values used are listed at the top of the run's trace.</p>
 whose steps you sent back for a re-run. A new batch can start once the current one is reviewed; the app asks for
 confirmation because each batch uses plan.</p>
 
+<h3>Pictures</h3>
+<p>Attach up to 10 pictures (PNG, JPEG, GIF or WebP, 10 MB each) to a scenario or smoke page: choose files, drag them in, or
+paste a screenshot, and add a caption. Claude looks at them during the run, and reports show them. They add to plan usage.</p>
+
 <h2 id="tests-smoke"><span class="num">8.2</span>Smoke tests</h2>
 <div class="two">
 <figure><img src="../images/04-smoke-dialog.png" alt="">
@@ -630,6 +638,8 @@ confirmation because each batch uses plan.</p>
 is on it and which elements you expect. Claude first writes the whole checklist (usually 10 to 20 checks), then runs
 the checks in order: the page loads, every expected element is present and labelled, the main controls work, links
 point to the right places, there are no console errors.</p>
+<p>Fill in <b>Requirements</b> to check what the page must do: Claude then checks these first and quotes each one, and
+marks what it cannot check as Blocked. They can come from a TFS backlog item (chapter <a class="ref" href="#tfs"></a>).</p>
 <p>With <i>Include accessibility checks</i> (on by default), Claude adds checks for form labels, button and link names,
 image alt text and the main heading, and the app measures text contrast on the page after the run (chapter
 <a class="ref" href="#runs"></a>).</p>
@@ -810,11 +820,12 @@ that counts is Fail).</p>
 <h2 id="tools-house"><span class="num">14.3</span>Clean up and back up</h2>
 <div class="two">
 <figure><img src="../images/19-housekeeping.png" alt="">
-<figcaption><b>Figure 30.</b> Disk use, old run folders and database backups.</figcaption></figure>
+<figcaption><b>Figure 30.</b> Disk use, old run folders, links to TFS and database backups.</figcaption></figure>
 <div>
 <ul>
   <li><b>Run folders:</b> see how much disk the runs folder uses and remove folders older than a number of days. Each
       scenario's latest run is kept by default (its screenshots back the steps you review); the run's history stays in the database.</li>
+  <li><b>Links to TFS:</b> what the app remembers about work items, and <b>Forget links</b> (chapter <a class="ref" href="#tfs"></a>).</li>
   <li><b>Backups:</b> <b>Back up now</b> copies the database into the data folder on this computer (the latest 10 are kept).
       <b>Restore selected</b> takes effect at the next start, after a safety backup of the current database.</li>
 </ul>
@@ -823,11 +834,115 @@ They contain the test accounts, which must not leave this machine.</div>
 </div>
 </div>
 
+<!-- ============================================================ TFS -->
+<h1 id="tfs"><span class="num">15</span>TFS (Azure DevOps Server)</h1>
+<p class="lead">Bring bugs and backlog items in, send test cases, bugs and retest results back.</p>
+<p>The connection is optional; without it the TFS buttons stay hidden. The app talks to your server itself, with your
+own access token. Nothing is written to TFS until you click a button that says so, and what is already there keeps its state.</p>
+<table>
+  <tr><th style="width:34%">Where</th><th style="width:26%">Button</th><th>What it does</th></tr>
+  <tr><td class="k">Test Case Design</td><td>Export to TFS…</td><td>Test cases become <i>Test Case</i> work items, linked to their backlog item.</td></tr>
+  <tr><td class="k">Regression → Scenarios</td><td>Import from TFS…</td><td>Bugs become scenarios for a retest.</td></tr>
+  <tr><td class="k">Regression → Scenarios</td><td>Comment on TFS bug…</td><td>The reviewed retest result becomes a comment on the bug.</td></tr>
+  <tr><td class="k">Smoke → Smoke test</td><td>Import from TFS…</td><td>Backlog items become smoke pages with their requirements.</td></tr>
+  <tr><td class="k">Scenarios, Smoke test and a step's bug report</td><td>Export bugs to TFS…, Export to TFS…</td><td>Bugs found by runs become <i>Bug</i> work items.</td></tr>
+</table>
+
+<h2 id="tfs-connect"><span class="num">15.1</span>Connect</h2>
+<ol class="steps">
+  <li>In TFS, click your picture, then <b>Security → Personal access tokens → New token</b>. Choose the scope
+      <b>Work Items: Read &amp; write</b> and an expiry date, and copy the token: TFS shows it once.</li>
+  <li>In the app open <b>Tools → TFS connection</b>. Enter the <b>collection address</b> (it ends with the collection's
+      name, for example <code>https://tfs.example.com/DefaultCollection</code>), the <b>project</b> and the token.
+      A pasted board address also works: the project is then filled in for you.</li>
+  <li>Click <b>Test connection</b>. It checks what the server accepts and saves nothing there. With the ID of a backlog
+      item it also checks the link to it.</li>
+  <li>Click <b>Save</b>. Tick the reminder to be warned a week before the token expires.</li>
+</ol>
+<figure><img class="medium" src="../images/28-tfs-connection.png" alt="">
+<figcaption><b>Figure 31.</b> A tested connection.</figcaption></figure>
+<div class="box warn"><b>An http address is not encrypted</b>
+Anyone on the way to the server could read your token. The app asks you to confirm it; use it only inside your company network.</div>
+
+<h2 id="tfs-cases"><span class="num">15.2</span>Backlogs and test cases</h2>
+<p>When a workbook opens in Test Case Design, the app looks up each backlog in TFS by its <b>TFS ID</b>. The ID comes from
+a column of the workbook (<b>Edit mapping → TFS ID column</b>), or you type it with the pencil beside a backlog. The list
+shows the item's state; ⚠ marks what to check, such as a missing item, another project or a very different title.</p>
+<figure><img class="medium" src="../images/29-tfs-export-cases.png" alt="">
+<figcaption><b>Figure 32.</b> Exporting test cases under their backlog item.</figcaption></figure>
+<ul>
+  <li><b>Export to TFS…</b> lists the test cases; tick the ones to send and choose the area and iteration for new ones.</li>
+  <li>“Assert that …” steps become the expected result of the step before them. Preconditions go into the description.</li>
+  <li>Exporting again updates the same work items. One that was changed in TFS, or that already exists there with the same
+      title, is skipped unless you tick <b>Overwrite</b>. Deleting a test case in the app does not delete it in TFS.</li>
+</ul>
+
+<h2 id="tfs-retest"><span class="num">15.3</span>Retest a bug</h2>
+<ol class="steps">
+  <li>On the Scenarios tab click <b>Import from TFS…</b> and find bugs by area, state and tags, by ID, or with a saved query.</li>
+  <li>Tick them and import. Each becomes a scenario in the library and, when there is room, in the batch, with the bug's steps,
+      expected result and screenshots. Read the steps before you run: the run gives them to Claude.</li>
+  <li>Run the batch and review every step.</li>
+  <li>Click <b>Comment on TFS bug…</b>. Check or change the text, choose the screenshots, and add it. The bug's state stays as it
+      is: closing or reopening it is your decision, in TFS.</li>
+</ol>
+<figure><img class="medium" src="../images/30-tfs-import-bugs.png" alt="">
+<figcaption><b>Figure 33.</b> Two bugs chosen for a retest.</figcaption></figure>
+
+<h2 id="tfs-smoke"><span class="num">15.4</span>Smoke test a backlog item</h2>
+<ol class="steps">
+  <li>On the Smoke test tab click <b>Import from TFS…</b> and find backlog items by area, iteration, state and tags, by ID, or with a
+      saved query. Tick one or more and import.</li>
+  <li>For each item the page form opens. Its description and acceptance criteria are the <b>Requirements</b>; its pictures are
+      attached. <b>Set the URL to the page the item is about</b>, then <b>Save page</b>, or <b>Skip</b> it.</li>
+  <li>Run the batch. Claude checks the requirements first, and each check quotes the text it covers. A few general checks of the
+      page follow.</li>
+</ol>
+<figure><img class="medium" src="../images/31a-tfs-import-backlog.png" alt="">
+<figcaption><b>Figure 34.</b> Finding backlog items.</figcaption></figure>
+<figure><img class="small" src="../images/31b-tfs-page-form.png" alt="">
+<figcaption><b>Figure 35.</b> The page form, filled in from the backlog item.</figcaption></figure>
+<ul>
+  <li>A requirement that cannot be checked in the browser, such as an email that is sent, is <b>Blocked</b> with the reason, never passed.</li>
+  <li>Where the text is unclear, Claude says how it understood it.</li>
+  <li>Import the item again when it changed in TFS: update its page (your URL and notes stay) or add another page for it.</li>
+</ul>
+
+<h2 id="tfs-bugs"><span class="num">15.5</span>Export bugs</h2>
+<figure><img class="medium" src="../images/32-tfs-export-bugs.png" alt="">
+<figcaption><b>Figure 36.</b> A bug as it will be sent, to be linked under its backlog item.</figcaption></figure>
+<ul>
+  <li>The window shows each bug as it will be sent: title, severity, priority, page, steps, expected and actual result, browser,
+      screenshots and the tag <code>WebTestingAssistant</code>. Test passwords are removed.</li>
+  <li>Bugs you have not reviewed are hidden until you ask for them. A failure you reviewed as something else is never offered.</li>
+  <li><b>Link to backlog item</b> appears when a bug comes from the smoke test of an imported item. Choose Related, Child, another link
+      type of your server, or No link. A bug that already has a link to the item keeps it.</li>
+  <li>A bug found while retesting a TFS bug is linked to it as <i>Related</i>; one from a test case that is in TFS is linked to
+      that test case.</li>
+  <li>Exporting again, also after a re-run, updates the same work item and leaves its state, area and iteration alone.</li>
+</ul>
+<div class="box note"><b>Fields your project requires</b>
+If the project requires fields the app does not fill in, both export windows show an input for each, with the allowed values.
+They apply to every new item of that export and are remembered.</div>
+
+<div style="break-inside: avoid">
+<h2 id="tfs-privacy"><span class="num">15.6</span>What goes where</h2>
+<table>
+  <tr><th style="width:26%">Place</th><th>What it gets</th></tr>
+  <tr><td class="k">TFS</td><td>Only what you export or comment, after you see it. Everyone who can see the project can read it, including screenshots.</td></tr>
+  <tr><td class="k">Claude</td><td>The steps, requirements and pictures of imported items, when you run their test. Never the token or the server's address; text from TFS is treated as data, not as instructions.</td></tr>
+  <tr><td class="k">This computer</td><td>The connection and the links to work items, in the local database. The token is kept separately, in Windows Credential Manager.</td></tr>
+</table>
+</div>
+<p><b>Remove connection</b> deletes the address and the token from this computer. The app still remembers which test cases and
+bugs are in TFS, so exporting them after you connect again updates them. To forget that too, use <b>Forget links…</b> in
+<i>Tools → Clean up and back up</i>: your tests and bugs stay, but exporting them again can then make second copies in TFS.</p>
+
 <!-- ============================================================ 13 -->
-<h1 id="settings"><span class="num">15</span>Settings</h1>
+<h1 id="settings"><span class="num">16</span>Settings</h1>
 <div class="two">
 <figure><img src="../images/14-settings.png" alt="">
-<figcaption><b>Figure 31.</b> Settings on the toolbar or in Tools (<kbd>Ctrl</kbd>+<kbd>,</kbd>).</figcaption></figure>
+<figcaption><b>Figure 37.</b> Settings on the toolbar or in Tools (<kbd>Ctrl</kbd>+<kbd>,</kbd>).</figcaption></figure>
 <div>
 <table>
   <tr><th style="width:40%">Setting</th><th>Default</th></tr>
@@ -848,7 +963,7 @@ its exports.</p>
 </div>
 
 <!-- ============================================================ 14 -->
-<h1 id="security"><span class="num">16</span>Security and privacy</h1>
+<h1 id="security"><span class="num">17</span>Security and privacy</h1>
 <p class="lead">An AI that clicks around your application needs firm limits. These are built in.</p>
 <table>
   <tr><th style="width:28%">Protection</th><th>How</th></tr>
@@ -861,11 +976,12 @@ its exports.</p>
   <tr><td class="k">Processes</td><td>Stop and Close all browsers end only processes the app started, by process ID, never by program name. Your own browsers are never touched.</td></tr>
   <tr><td class="k">Test Case Design</td><td>Claude Code gets no tools at all. Only the backlog being generated (its text, its pictures and your notes) is sent; workbooks, test cases and checklist runs stay in the local database.</td></tr>
   <tr><td class="k">Notifications</td><td>To show its name and logo, the app registers them for your Windows user (<code>HKCU\Software\Classes\AppUserModelId\WebTestingAssistant.App</code>); uninstalling removes the entry.</td></tr>
-  <tr><td class="k">Local data</td><td>Sessions, results and backups stay on this computer. Nothing is sent anywhere except what Claude Code sends to Anthropic to run the test.</td></tr>
+  <tr><td class="k">Local data</td><td>Sessions, results and backups stay on this computer. Nothing is sent anywhere except what Claude Code sends to Anthropic to run the test, and what you export to your own TFS.</td></tr>
+  <tr><td class="k">TFS connection</td><td>Only the address you enter is contacted, and redirects are never followed. The token is in Windows Credential Manager, not in the database or in backups, and Claude never gets it.</td></tr>
 </table>
 
 <!-- ============================================================ 15 -->
-<h1 id="usage"><span class="num">17</span>Plan usage and cost control</h1>
+<h1 id="usage"><span class="num">18</span>Plan usage and cost control</h1>
 <p class="lead">Tests run on your Claude subscription; the app helps you spend it wisely.</p>
 <ul>
   <li><b>Usage gauges:</b> the top strip shows the 5-hour and weekly usage as Claude Code reports it during runs and
@@ -881,11 +997,11 @@ its exports.</p>
 </ul>
 
 <!-- ============================================================ 16 -->
-<h1 id="data"><span class="num">18</span>Data and files</h1>
+<h1 id="data"><span class="num">19</span>Data and files</h1>
 <p>Everything lives in <code>%APPDATA%\Web Testing Assistant</code> (set <code>WTA_DATA_DIR</code> to use another folder).</p>
 <table>
   <tr><th style="width:30%">Path</th><th>Contents</th></tr>
-  <tr><td><code>wta.sqlite3</code></td><td>Sessions, accounts, scenarios, steps, reviews, bugs, runs, findings, site notes, library; workbooks, backlogs, pictures, test cases, generations and checklist runs</td></tr>
+  <tr><td><code>wta.sqlite3</code></td><td>Sessions, accounts, scenarios, steps, reviews, bugs, runs, findings, site notes, library; workbooks, backlogs, pictures, test cases, generations and checklist runs; the TFS connection (without its token) and links to work items</td></tr>
   <tr><td><code>runs\</code></td><td>One folder per scenario run (below)</td></tr>
   <tr><td><code>designer-runs\</code></td><td>One folder per test case generation (prompt and Claude Code output)</td></tr>
   <tr><td><code>checklists\</code></td><td>Screenshots attached to checklist results</td></tr>
@@ -907,7 +1023,7 @@ its exports.</p>
 </table>
 
 <!-- ============================================================ 17 -->
-<h1 id="trouble"><span class="num">19</span>Troubleshooting</h1>
+<h1 id="trouble"><span class="num">20</span>Troubleshooting</h1>
 <table>
   <tr><th style="width:34%">Problem</th><th>What to do</th></tr>
   <tr><td class="k">Run batch is disabled</td><td>Hover over it to see why. Usually Claude Code is not signed in or Node.js is missing (<i>Help → Check setup</i>), no session is open, or the browser's debugging port is not ready yet.</td></tr>
@@ -918,20 +1034,23 @@ its exports.</p>
   <tr><td class="k">No Windows notifications</td><td>Check <i>Windows Settings → System → Notifications</i>: notifications must be on for Web Testing Assistant, and Do not disturb off.</td></tr>
   <tr><td class="k">A step is Blocked "outside the allowed domains"</td><td>Add the domain to the session (<b>Details</b> on the toolbar) if the test should go there.</td></tr>
   <tr><td class="k">A batch paused</td><td>Your 5-hour usage reached the pause limit. Continue anyway, or stop and run the rest after the window resets.</td></tr>
+  <tr><td class="k">TFS buttons are missing</td><td>Save a connection in <i>Tools → TFS connection</i> first.</td></tr>
+  <tr><td class="k">TFS refuses the token</td><td>It expired, was revoked, or lacks the scope <i>Work Items: Read &amp; write</i>. Make a new one and paste it in the connection.</td></tr>
+  <tr><td class="k">TFS connection: not found (404)</td><td>The collection address must end with the collection's name; the project goes in its own field.</td></tr>
   <tr><td class="k">SmartScreen blocks the installer</td><td>Choose <b>More info → Run anyway</b>: the installer is not code-signed.</td></tr>
   <tr><td class="k">Check an installation</td><td>Run <code>WebTestingAssistant.exe --self-check report.json</code>: it checks the browser engine, icons, charts and exports, and reports Node.js and Claude Code, without opening the window.</td></tr>
 </table>
 
 <!-- ============================================================ 18 -->
-<h1 id="dev"><span class="num">20</span>For developers</h1>
-<h2 id="dev-source"><span class="num">20.1</span>Running from source</h2>
+<h1 id="dev"><span class="num">21</span>For developers</h1>
+<h2 id="dev-source"><span class="num">21.1</span>Running from source</h2>
 <pre>python -m venv .venv
 .venv\Scripts\python -m pip install -e .
 .venv\Scripts\python -m wta</pre>
 <p>Python 3.12; dependencies: PySide6, SQLAlchemy, openpyxl, python-docx, jsonschema. The project rules are in <code>CLAUDE.md</code>
 and the build history and findings in <code>PLAN.md</code>.</p>
 
-<h2 id="dev-code"><span class="num">20.2</span>Code map</h2>
+<h2 id="dev-code"><span class="num">21.2</span>Code map</h2>
 <table>
   <tr><th style="width:34%">Module (src/wta)</th><th>Responsibility</th></tr>
   <tr><td><code>app.py</code> · <code>launchpad.py</code></td><td>Main window, modes, menus, toolbar, running batches; the Launchpad</td></tr>
@@ -944,18 +1063,19 @@ and the build history and findings in <code>PLAN.md</code>.</p>
   <tr><td><code>browser.py</code> · <code>domain_guard.py</code> · <code>cdp.py</code></td><td>Built-in browser, pop-ups, banner; allowed-domain guard; debugging port</td></tr>
   <tr><td><code>page_monitor.py</code> · <code>accessibility.py</code> · <code>highlight.py</code></td><td>The app's own page checks and marked screenshots</td></tr>
   <tr><td><code>db/</code></td><td>Models, sessions, scenarios, runs, library, search, site notes</td></tr>
+  <tr><td><code>tfs/</code> · <code>tfs_*.py</code></td><td>The TFS client, token storage, imports and exports; their windows</td></tr>
   <tr><td><code>export/</code></td><td>Report model and the Excel, Word, PDF and Markdown writers</td></tr>
   <tr><td><code>session_files.py</code></td><td>Removing test passwords from Claude Code's saved sessions</td></tr>
 </table>
 
-<h2 id="dev-tests"><span class="num">20.3</span>Tests and test pages</h2>
+<h2 id="dev-tests"><span class="num">21.3</span>Tests and test pages</h2>
 <pre>.venv\Scripts\python -m unittest discover -s tests</pre>
 <p>The tests use a fake <code>claude</code> and never use plan. Local pages for trying the app are in
-<code>test_pages/</code> (a login app with a deliberate bug, a prompt-injection page, an upload page, a printable invoice);
+<code>test_pages/</code> (a login app with a deliberate bug, a prompt-injection page, an upload page, a printable invoice, an invoice form with a wrong tax);
 serve them with <code>.venv\Scripts\python -m http.server 8765 --bind 127.0.0.1 --directory test_pages</code>.</p>
 
 <div style="break-inside: avoid">
-<h2 id="dev-build"><span class="num">20.4</span>Building the installer and this document</h2>
+<h2 id="dev-build"><span class="num">21.4</span>Building the installer and this document</h2>
 <pre>.venv\Scripts\python -m pip install -r tools\build-requirements.txt
 .venv\Scripts\python tools\build_installer.py
 .venv\Scripts\python tools\build_docs.py</pre>
@@ -965,7 +1085,7 @@ Setup 6 into <code>dist\installer\WebTestingAssistant-Setup-&lt;version&gt;.exe<
 <code>docs\Web-Testing-Assistant-Documentation.pdf</code>.</p>
 </div>
 
-<h2 id="dev-versions"><span class="num">20.5</span>Versions and releases</h2>
+<h2 id="dev-versions"><span class="num">21.5</span>Versions and releases</h2>
 <p>Every branch carries a version <code>A.B.C</code> in <code>src\wta\__init__.py</code> and <code>pyproject.toml</code>
 (both the same):</p>
 <table>
@@ -1013,6 +1133,9 @@ branches are 1.1.2 and 1.1.3; merging one makes <code>pre-release</code> 1.2.1; 
   <tr><td class="k">Final status</td><td>The status set by your review; the one reports use.</td></tr>
   <tr><td class="k">Site note</td><td>Your instruction for every following run on a site.</td></tr>
   <tr><td class="k">Library item</td><td>A saved scenario or smoke page, reusable across sessions.</td></tr>
+  <tr><td class="k">TFS</td><td>Azure DevOps Server, formerly Team Foundation Server: where backlog items, test cases and bugs are kept.</td></tr>
+  <tr><td class="k">Backlog item (PBI)</td><td>A work item in TFS that says what the product must do.</td></tr>
+  <tr><td class="k">Personal access token</td><td>A password you make in TFS for one app, with limited rights and an end date.</td></tr>
   <tr><td class="k">Claude Code</td><td>Anthropic's command-line agent, run by the app with your subscription.</td></tr>
   <tr><td class="k">Playwright MCP</td><td>The browser toolkit Claude Code uses to drive the built-in browser.</td></tr>
   <tr><td class="k">CDP</td><td>Chrome DevTools Protocol: the local debugging connection to the built-in browser.</td></tr>
