@@ -15,12 +15,19 @@ from html import escape
 from wta.designer.validation import ASSERT_PREFIX
 from wta.tfs.backlogs import MAX_IDS
 from wta.tfs.client import TfsClient, TfsError
+from wta.tfs.results import same_result, split_results
 
 TESTS = "Microsoft.VSTS.Common.TestedBy-Reverse"  # on the test case, to the backlog item
 TESTED_BY = "Microsoft.VSTS.Common.TestedBy-Forward"  # on the backlog item, to its test cases
 TITLE, DESCRIPTION, TAGS = "System.Title", "System.Description", "System.Tags"
 STEPS, PRIORITY = "Microsoft.VSTS.TCM.Steps", "Microsoft.VSTS.Common.Priority"
 MAX_TITLE = 255
+# What can be left out of an export, and whether it is sent unless the user says otherwise. Title and steps always go.
+COLUMNS = {"expected_result": ("Expected result", True), "priority": ("Priority", True), "tags": ("Tags", True),
+           "preconditions": ("Preconditions", True), "id": ("ID", True), "source_reference": ("Source", True),
+           "type": ("Type", False), "basis": ("Basis", False)}
+DEFAULT_COLUMNS = frozenset(name for name, (_label, on) in COLUMNS.items() if on)
+_NOTES = {"id": "Test case", "source_reference": "Source", "type": "Type", "basis": "Basis"}  # in the description
 _PRIORITIES = {"high": 1, "medium": 2, "low": 3, "p1": 1, "p2": 2, "p3": 3}
 _CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")  # not allowed in XML
 
@@ -37,6 +44,7 @@ class CaseItem:
     old_parent_id: int | None = None
     sent: str = ""  # digest of the fields sent
     seen: str = ""  # digest of what TFS held afterwards
+    columns: frozenset[str] = DEFAULT_COLUMNS  # the ones in `fields`
 
 
 @dataclass(frozen=True)
@@ -64,30 +72,25 @@ def title_key(title: str) -> str:
     return " ".join(title.casefold().split())
 
 
-def action_steps(case: dict) -> list[tuple[str, str]]:
-    """(action, expected result) pairs. "Assert that …" lines become the expected result of the action before them;
-    the test case's own expected result goes to the last step when that has none."""
-    steps: list[tuple[str, list[str]]] = []
+def action_steps(case: dict, columns=DEFAULT_COLUMNS) -> list[tuple[str, str]]:
+    """(action, expected result) pairs. Every expected result is a step of its own with an empty action, after the
+    action it checks; the test case's own expected result comes last."""
+    pairs: list[tuple[str, str]] = []
     for step in case.get("steps") or []:
         if isinstance(step, dict):
-            steps.append((clean(step.get("action", "")), [clean(step.get("expected") or "")]))
-            continue
-        text = clean(step)
-        if text.startswith(ASSERT_PREFIX) and steps:
-            steps[-1][1].append(text)
-        elif text:
-            steps.append((text, []))
-    pairs = [(action, "\n".join(_without_prefix(e) for e in expected if e)) for action, expected in steps]
-    pairs = [(a, e) for a, e in pairs if a or e]
-    final = clean(case.get("expected_result") or "")
-    if final and pairs and not pairs[-1][1]:
-        pairs[-1] = (pairs[-1][0], final)
-    return pairs or ([("", final)] if final else [])
-
-
-def _without_prefix(text: str) -> str:
-    rest = text.removeprefix(ASSERT_PREFIX).strip()
-    return rest[:1].upper() + rest[1:] if rest and text.startswith(ASSERT_PREFIX) else text
+            action, expected = clean(step.get("action") or ""), clean(step.get("expected") or "")
+        else:
+            text = clean(step)
+            action, expected = ("", text) if text.startswith(ASSERT_PREFIX) else (text, "")
+        if action:
+            pairs.append((action, ""))
+        pairs += [("", result) for result in split_results(expected)]
+    if "expected_result" in columns:
+        last_action = max((n for n, (action, _expected) in enumerate(pairs) if action), default=-1)
+        checked = {same_result(expected) for _action, expected in pairs[last_action + 1:]}
+        pairs += [("", result) for result in split_results(clean(case.get("expected_result") or ""))
+                  if same_result(result) not in checked]
+    return pairs
 
 
 def steps_xml(pairs: list[tuple[str, str]]) -> str:
@@ -102,26 +105,49 @@ def steps_xml(pairs: list[tuple[str, str]]) -> str:
     return f'<steps id="0" last="{len(pairs) + 1}">{steps}</steps>'
 
 
-def case_fields(case: dict) -> dict:
-    parts = []
-    if case.get("preconditions"):
-        parts.append("<p><b>Preconditions</b></p><ul>"
-                     + "".join(f"<li>{html_text(p)}</li>" for p in case["preconditions"]) + "</ul>")
-    if case.get("expected_result"):
-        parts.append(f"<p><b>Expected result</b><br/>{html_text(case['expected_result'])}</p>")
-    notes = [f"{label}: {html_text(case[key])}" for key, label in (("id", "Test case"), ("source_reference", "Source"))
-             if case.get(key)]
-    if notes:
-        parts.append(f"<p>{' · '.join(notes)}</p>")
-    fields = {TITLE: " ".join(clean(case.get("title", "")).split())[:MAX_TITLE], DESCRIPTION: "".join(parts),
-              STEPS: steps_xml(action_steps(case))}
+def case_fields(case: dict, columns=DEFAULT_COLUMNS) -> dict:
+    """The fields to send. What is not in `columns` is left out, so that TFS keeps what it has."""
+    fields = {TITLE: " ".join(clean(case.get("title", "")).split())[:MAX_TITLE],
+              STEPS: steps_xml(action_steps(case, columns))}
+    if "preconditions" in columns or any(name in columns for name in _NOTES):
+        fields[DESCRIPTION] = _description(
+            "<ul>" + "".join(f"<li>{html_text(p)}</li>" for p in case["preconditions"]) + "</ul>"
+            if "preconditions" in columns and case.get("preconditions") else "",
+            {name: html_text(case[name]).replace("_", " ") if name == "type" else html_text(case[name])
+             for name in _NOTES if name in columns and case.get(name)})
     priority = _PRIORITIES.get(str(case.get("priority", "")).lower())
-    if priority:
+    if priority and "priority" in columns:
         fields[PRIORITY] = priority
     tags = split_tags("; ".join(map(str, case.get("tags") or [])))
-    if tags:
+    if tags and "tags" in columns:
         fields[TAGS] = "; ".join(tags)
     return fields
+
+
+def _description(preconditions: str, notes: dict[str, str]) -> str:
+    """The description, from HTML parts."""
+    texts = " · ".join(f"{label}: {notes[name]}" for name, label in _NOTES.items() if notes.get(name))
+    return (f"<p><b>Preconditions</b></p>{preconditions}" if preconditions else "") + (f"<p>{texts}</p>" if texts else "")
+
+
+def _description_parts(text: str) -> tuple[str, dict[str, str]]:
+    """What _description() was made from, read back from TFS; empty for what is not there."""
+    found = re.search(r"<b>Preconditions</b>\s*</p>\s*(<ul>.*?</ul>)", text, re.IGNORECASE | re.DOTALL)
+    any_label = "|".join(_NOTES.values())
+    notes = {}
+    for name, label in _NOTES.items():
+        note = re.search(rf"(?:<p>| · ){label}: (.*?)(?= · (?:{any_label}): |</p>)", text, re.IGNORECASE | re.DOTALL)
+        if note:
+            notes[name] = note[1]
+    return found[1] if found else "", notes
+
+
+def keep_unsent(description: str, in_tfs: str, columns) -> str:
+    """The new description together with the parts in TFS that belong to columns that are not sent."""
+    preconditions, notes = _description_parts(description)
+    old_preconditions, old_notes = _description_parts(in_tfs)
+    return _description(preconditions if "preconditions" in columns else old_preconditions,
+                        {name: (notes if name in columns else old_notes).get(name, "") for name in _NOTES})
 
 
 def split_tags(text: str) -> list[str]:
@@ -231,8 +257,10 @@ def export_case(client: TfsClient, kind: str, item: CaseItem, area: str, iterati
     if item.parent_id in links and not theirs and not changed and sent == item.sent:
         return CaseResult(item.row_id, UNCHANGED, tfs_id, "", sent, item.seen)
     fields = dict(item.fields)
+    if DESCRIPTION in fields:
+        fields[DESCRIPTION] = keep_unsent(fields[DESCRIPTION], values.get(DESCRIPTION) or "", item.columns)
     tags = split_tags(f"{values.get(TAGS) or ''}; {fields.get(TAGS, '')}")  # keep the tags added in TFS
-    if tags:
+    if tags and TAGS in item.fields:
         fields[TAGS] = "; ".join(tags)
     patch = [{"op": "test", "path": "/rev", "value": current["rev"]}]  # refused when somebody saves meanwhile
     patch += [{"op": "add", "path": f"/fields/{name}", "value": value} for name, value in fields.items()]

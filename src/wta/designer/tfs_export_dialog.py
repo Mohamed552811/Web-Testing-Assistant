@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QCompleter,
@@ -15,21 +16,29 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from wta import icons
+from wta.db import designer_settings
 from wta.db import tfs as store
 from wta.db.designer_content import CaseView
 from wta.designer.tfs_links import TfsLinksBar
 from wta.tfs import cases
 from wta.tfs.backlogs import BacklogLink, web_url
 from wta.tfs.client import TfsClient, TfsError
-from wta.tfs.required import missing
-from wta.tfs_required_box import RequiredBox, refused_text
+from wta.tfs.required import RequiredField, missing, named_field, value_of
+from wta.tfs_required_box import RequiredBox, field_input, input_text, refused_text
+
+PROJECT_FIELD = "Project"  # its name on the test case form; not the TFS project itself
 
 STATUS_TEXT = {cases.CREATED: "Created {}", cases.UPDATED: "Updated {}", cases.UNCHANGED: "{} is up to date",
                cases.CONFLICT: "⚠ Skipped {}", cases.FAILED: "⚠ Failed"}
@@ -46,7 +55,7 @@ class ExportGroup:
 
 
 class _Worker(QObject):
-    paths = Signal(object, str)  # (areas, iterations, required fields) or None, error
+    paths = Signal(object, str)  # (areas, iterations, required fields, Project field) or None, error
     refused = Signal(object)  # required fields that are missing or not accepted; nothing was exported
     result = Signal(object)  # CaseResult
     finished = Signal(str)  # why it stopped early, or an empty text
@@ -66,8 +75,10 @@ class _Worker(QObject):
     def load_paths(self, client: TfsClient, sample: dict | None) -> None:
         def work() -> None:
             try:
-                needed = missing(client, cases.case_type(client), sample)[0] if sample else []
-                found, error = (*cases.paths(client), needed), ""
+                kind = cases.case_type(client)
+                needed = missing(client, kind, sample)[0] if sample else []
+                found, error = (*cases.paths(client), needed,
+                                named_field(client, kind, PROJECT_FIELD, sample or {})), ""
             except TfsError as exc:
                 found, error = None, str(exc)
             except (KeyError, TypeError, AttributeError):
@@ -118,7 +129,7 @@ class TfsExportDialog(QDialog):
         self.results: list[cases.CaseResult] = []  # everything done while the dialog was open
         self.running = False
         self._items: dict[int, QTreeWidgetItem] = {}
-        self._data: dict[int, tuple[int, dict]] = {}  # row id: (backlog item in TFS, fields)
+        self._data: dict[int, tuple[int, dict]] = {}  # row id: (backlog item in TFS, the app's test case)
         self._known: dict[int, store.TfsTestCase] = {}
         self._sending: set[int] = set()
 
@@ -128,13 +139,32 @@ class TfsExportDialog(QDialog):
         self.area = path_combo("Area path")
         self.iteration = path_combo("Iteration path")
         form = QFormLayout()
-        form.addRow("Project", target)
+        form.addRow("TFS connection", target)
+        self.project_field: RequiredField | None = None  # when the test case form has one
+        self.project_input: QComboBox | QLineEdit | None = None
+        self.project_required = False
+        self.form = form
         form.addRow("Area path", self.area)
         form.addRow("Iteration path", self.iteration)
         self.required = RequiredBox("test case")
-        self.required.remembered = store.field_values(self.connection, "case")
-        note = QLabel("Area and iteration are used for new test cases only. Each test case is linked to its backlog "
-                      "item (“Tests”).")
+        self.remembered = store.field_values(self.connection, "case")
+        self.required.remembered = self.remembered
+        self.column_boxes: dict[str, QCheckBox] = {}
+        chosen, preset = store.field_values(self.connection, "case_columns"), designer_settings.load(self.db).preset()
+        columns = QHBoxLayout()
+        for name, (label, on) in cases.COLUMNS.items():
+            if preset.includes(name):
+                box = QCheckBox(label, checked=chosen[name] == "yes" if name in chosen else on)
+                box.setAccessibleName(f"Export {label}")
+                box.toggled.connect(lambda _on: self._columns_changed())
+                columns.addWidget(box)
+                self.column_boxes[name] = box
+        columns.addStretch(1)
+        form.addRow("Columns", columns)
+        note = QLabel("Title and steps are always exported. A column that is not ticked stays as it is in TFS; only "
+                      "expected results, which are steps, are then taken out. The fields above the columns are used "
+                      "for new test cases only. Each test case is linked to its backlog item "
+                      "(“Tests”).")
         note.setProperty("muted", True)
         note.setWordWrap(True)
 
@@ -148,6 +178,25 @@ class TfsExportDialog(QDialog):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         self.tree.setColumnWidth(2, 190)
+        self.preview_title = QLabel()
+        self.preview_title.setTextFormat(Qt.TextFormat.PlainText)
+        self.preview = QTableWidget(0, 2)
+        self.preview.setHorizontalHeaderLabels(["Action", "Expected result"])
+        self.preview.setAccessibleName("Steps as they will be in TFS")
+        self.preview.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.preview.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.preview.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        below = QWidget()
+        below_layout = QVBoxLayout(below)
+        below_layout.setContentsMargins(0, 0, 0, 0)
+        below_layout.addWidget(self.preview_title)
+        below_layout.addWidget(self.preview, 1)
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setChildrenCollapsible(False)
+        splitter.addWidget(self.tree)
+        splitter.addWidget(below)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
         self.overwrite = QCheckBox("Overwrite test cases that were changed in TFS or already exist there")
         self.message = QLabel()
         self.message.setTextFormat(Qt.TextFormat.PlainText)  # may hold text from the server
@@ -169,15 +218,15 @@ class TfsExportDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(self.required)
         layout.addWidget(note)
-        layout.addWidget(self.tree, 1)
+        layout.addWidget(splitter, 1)
         layout.addWidget(self.overwrite)
         layout.addWidget(self.message)
         layout.addLayout(buttons)
-        self.resize(900, 640)
+        self.resize(960, 760)
 
         self._fill(current_backlog_id, selected_rows or set())
         self.tree.itemChanged.connect(lambda _item, _column: self._update())
-        self.tree.currentItemChanged.connect(lambda _now, _before: self._update())
+        self.tree.currentItemChanged.connect(lambda _now, _before: (self._update(), self._show_preview()))
         self.tree.itemDoubleClicked.connect(lambda _item, _column: self.open_in_tfs())
         for combo in (self.area, self.iteration):
             combo.currentTextChanged.connect(lambda _text: self._update())
@@ -195,8 +244,10 @@ class TfsExportDialog(QDialog):
             self.message.setText(f"⚠ {error}")
         else:
             self.message.setText("Reading the areas and iterations from TFS…")
-            self.worker.load_paths(self.client, next((fields for _parent, fields in self._data.values()), None))
+            self.worker.load_paths(self.client, next((cases.case_fields(data, self.columns())
+                                                       for _parent, data in self._data.values()), None))
         self._update()
+        self._show_preview()
 
     # --- what can be exported ----------------------------------------------------------------------
 
@@ -230,10 +281,30 @@ class TfsExportDialog(QDialog):
                 known = self._known.get(case.row_id)
                 item.setText(2, f"Update {known.tfs_id}" if known else "New")
                 self._items[case.row_id] = item
-                self._data[case.row_id] = (parent_id, cases.case_fields(case.data))
+                self._data[case.row_id] = (parent_id, case.data)
             if current:
                 top.setExpanded(True)
                 self.tree.setCurrentItem(top)
+
+    def columns(self) -> frozenset[str]:
+        return frozenset(name for name, box in self.column_boxes.items() if box.isChecked())
+
+    def _columns_changed(self) -> None:
+        store.remember_field_values(self.db, "case_columns", {
+            name: "yes" if box.isChecked() else "no" for name, box in self.column_boxes.items()})
+        self._show_preview()
+
+    def _show_preview(self) -> None:
+        item = self.tree.currentItem()
+        row_id = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        data = self._data[row_id][1] if row_id is not None else None
+        self.preview_title.setText(f"Steps of {data.get('id') or data.get('title', '')} as they will be in TFS"
+                                   if data else "Select a test case to see its steps as they will be in TFS.")
+        steps = cases.action_steps(data, self.columns()) if data else []
+        self.preview.setRowCount(len(steps))
+        for row, texts in enumerate(steps):
+            for column, text in enumerate(texts):
+                self.preview.setItem(row, column, QTableWidgetItem(text))
 
     def ticked(self) -> list[int]:
         return [row_id for row_id, item in self._items.items() if item.checkState(0) == Qt.CheckState.Checked]
@@ -248,8 +319,35 @@ class TfsExportDialog(QDialog):
             combo.setCurrentIndex(max(0, combo.findText(last or "", Qt.MatchFlag.MatchExactly)))
             combo.setEnabled(True)
         self.message.setText("")
-        self.required.add(found[2])
+        self._add_project_field(found[3])
+        self._add_required(found[2])
         self._update()
+
+    def _add_project_field(self, field: RequiredField | None) -> None:
+        if field is None or self.project_input is not None:
+            return
+        before = field.default or self.remembered.get(field.ref, "")
+        self.project_field = field
+        self.project_input = field_input(field, before, self._update, nothing="(none)")
+        self.project_input.setToolTip("The field “Project” of the test case in TFS, for new test cases.")
+        self.form.insertRow(1, PROJECT_FIELD, self.project_input)
+
+    def _add_required(self, fields: list[RequiredField]) -> None:
+        ref = self.project_field.ref if self.project_field else None
+        self.project_required = self.project_required or any(f.ref == ref for f in fields)
+        self.required.add([f for f in fields if f.ref != ref])
+
+    def _project_text(self) -> str:
+        return input_text(self.project_input) if self.project_input is not None else ""
+
+    def _new_problem(self) -> str:
+        """Why no new test case can be made yet, or an empty text."""
+        if self._project_text() or self.project_required:
+            try:
+                value_of(self.project_field, self._project_text())
+            except ValueError as error:
+                return str(error)
+        return self.required.problem()
 
     def _paths_valid(self) -> bool:
         return all(c.isEnabled() and c.findText(c.currentText(), Qt.MatchFlag.MatchExactly) >= 0
@@ -259,7 +357,7 @@ class TfsExportDialog(QDialog):
         count = len(self.ticked())
         self.export_button.setText(f"Export {count} test case{'s' if count != 1 else ''}" if count else "Export")
         making = any(row_id not in self._known for row_id in self.ticked())
-        problem = self.required.problem() if making else ""  # they only matter for new test cases
+        problem = self._new_problem() if making else ""  # they only matter for new test cases
         self.export_button.setEnabled(bool(count) and not self.running and self._paths_valid() and not problem)
         self.export_button.setToolTip(problem)
         self.open_button.setEnabled(self._current_tfs_id() is not None)
@@ -285,14 +383,20 @@ class TfsExportDialog(QDialog):
         rows = self.ticked()
         area, iteration = self.area.currentText(), self.iteration.currentText()
         store.remember_paths(self.db, area, iteration)
-        store.remember_field_values(self.db, "case", self.required.texts())
-        extra = {} if self.required.problem() else self.required.values()  # also for one that TFS deleted
+        store.remember_field_values(self.db, "case", {
+            **self.required.texts(), **({self.project_field.ref: self._project_text()} if self._project_text() else {})})
+        extra = {}
+        if not self._new_problem():  # also for a test case that TFS deleted
+            extra = self.required.values()
+            if self._project_text():
+                extra[self.project_field.ref] = value_of(self.project_field, self._project_text())
+        columns = self.columns()
         items = []
         for row_id in rows:
-            parent_id, fields = self._data[row_id]
+            parent_id, data = self._data[row_id]
             known = self._known.get(row_id)
-            items.append(cases.CaseItem(row_id, parent_id, fields, *(
-                (known.tfs_id, known.parent_tfs_id, known.sent, known.seen) if known else ())))
+            items.append(cases.CaseItem(row_id, parent_id, cases.case_fields(data, columns), *(
+                (known.tfs_id, known.parent_tfs_id, known.sent, known.seen) if known else ()), columns=columns))
             self._items[row_id].setText(2, "Waiting…")
         self._sending = set(rows)
         self._set_running(True)
@@ -302,8 +406,10 @@ class TfsExportDialog(QDialog):
 
     def _set_running(self, running: bool) -> None:
         self.running = running
-        for widget in (self.area, self.iteration, self.required, self.overwrite):
-            widget.setEnabled(not running)
+        for widget in (self.area, self.iteration, self.required, self.overwrite, self.project_input,
+                       *self.column_boxes.values()):
+            if widget is not None:
+                widget.setEnabled(not running)
         self.close_button.setText("Stop" if running else "Close")
         self._update()
 
@@ -312,9 +418,9 @@ class TfsExportDialog(QDialog):
         self._sending.discard(result.row_id)
         item = self._items[result.row_id]
         if result.status in (cases.CREATED, cases.UPDATED, cases.UNCHANGED):
-            parent_id, fields = self._data[result.row_id]
+            parent_id, data = self._data[result.row_id]
             self._known[result.row_id] = store.save_exported_case(self.db, self.connection, result, parent_id,
-                                                                  fields[cases.TITLE])
+                                                                  cases.case_fields(data)[cases.TITLE])
             item.setCheckState(0, Qt.CheckState.Unchecked)  # what stays ticked still needs attention
         item.setText(2, STATUS_TEXT[result.status].format(result.tfs_id or ""))
         item.setToolTip(2, result.message)
@@ -322,7 +428,8 @@ class TfsExportDialog(QDialog):
 
     def _refused(self, needed: list) -> None:
         self._put_back()
-        self.required.add(needed)
+        self._add_required(needed)
+        self._update()
         self.message.setText(f"⚠ {refused_text(needed)}")
 
     def _put_back(self) -> None:

@@ -8,15 +8,13 @@ The report holds text of the work items it read; the app writes it to a file onl
 import urllib.parse
 from collections.abc import Callable
 
+from wta.tfs.cases import steps_xml
 from wta.tfs.client import VERSIONS, TfsClient, TfsError
 from wta.tfs.required import missing
 
 SIGN_IN = "Sign-in and API version"
 RESOURCES = ("workitems", "wiql", "attachments", "comments", "classificationnodes", "workitemtypes")
-SAMPLE_STEPS = ('<steps id="0" last="2"><step id="2" type="ValidateStep">'
-                '<parameterizedString isformatted="true">Open the page</parameterizedString>'
-                '<parameterizedString isformatted="true">The page opens</parameterizedString>'
-                '<description/></step></steps>')
+SAMPLE_STEPS = steps_xml([("Open the page", ""), ("", "The page opens")])  # like an export: no action beside a result
 
 
 def _find_version(client: TfsClient) -> dict:
