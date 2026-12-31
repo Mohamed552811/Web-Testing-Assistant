@@ -102,7 +102,9 @@ class FakeTfs:
                 {"referenceName": "AttachedFile", "name": "Attached File", "attributes": {"usage": "resourceLink"}}]}
         if method == "GET" and path == f"{collection}/wit/workitems":
             ids = [int(i) for i in query["ids"].split(",")]
-            made = {i: {"id": i, "fields": self.items[i]["fields"]} for i in ids if i in self.items}
+            made = {i: {"id": i, "fields": self.items[i]["fields"],
+                        **({"relations": self.items[i]["relations"]} if query.get("$expand") == "relations" else {})}
+                    for i in ids if i in self.items}
             if len(ids) > 200:
                 return 400, {"message": "too many ids"}
             if query.get("errorPolicy") != "omit" and set(ids) - set(ITEMS) - set(made):

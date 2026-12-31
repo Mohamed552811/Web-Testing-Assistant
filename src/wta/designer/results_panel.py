@@ -29,7 +29,7 @@ from wta.designer.validation import case_warnings
 
 STEP_SEPARATOR = " => "
 # (field, header); optional fields are left out when the preset turns them off.
-COLUMNS = (("_select", "✓"), ("id", "ID"), ("title", "Title"), ("type", "Type"), ("priority", "Priority"), ("tags", "Tags"),
+COLUMNS = (("_select", "✓"), ("id", "ID"), ("_tfs", "In TFS"), ("title", "Title"), ("type", "Type"), ("priority", "Priority"), ("tags", "Tags"),
            ("preconditions", "Preconditions"), ("steps", "Steps"), ("expected_result", "Expected result"),
            ("basis", "Basis"), ("source_reference", "Source"), ("_locked", "Locked"), ("_warnings", "Warnings"))
 MULTILINE = {"title", "preconditions", "steps", "expected_result", "source_reference"}
@@ -67,14 +67,21 @@ class CasesModel(QAbstractTableModel):
         self.settings = DesignerSettings()
         self.backlog_key = ""
         self.columns = list(COLUMNS)
+        self.tfs: dict[int, tuple[str, str]] = {}  # row id: (text, tooltip) of the column In TFS
         self.selected: set[int] = set()  # row ids chosen for a hand-off (spec 8.6); not stored
 
-    def load(self, cases: list[content.CaseView], settings: DesignerSettings, backlog_key: str) -> None:
+    def load(self, cases: list[content.CaseView], settings: DesignerSettings, backlog_key: str,
+             tfs: dict[int, tuple[str, str]] | None = None) -> None:
         self.beginResetModel()
+        self.tfs = tfs or {}
         self.cases, self.settings, self.backlog_key = cases, settings, backlog_key
         preset = settings.preset()
-        self.columns = [c for c in COLUMNS if c[0].startswith("_") or preset.includes(c[0])]
-        self.warnings = case_warnings([c.data for c in cases], settings, backlog_key) if backlog_key else []
+        self.columns = [c for c in COLUMNS if (c[0].startswith("_") or preset.includes(c[0]))
+                        and (c[0] != "_tfs" or self.tfs)]
+        own = [c for c in cases if not c.tfs]  # the rules for new test cases do not fit those written in TFS
+        found = case_warnings([c.data for c in own], settings, backlog_key) if backlog_key else []
+        by_row = {c.row_id: w for c, w in zip(own, found)}
+        self.warnings = [by_row.get(c.row_id, []) for c in cases] if backlog_key else []
         self.selected &= {c.row_id for c in cases}
         self.endResetModel()
 
@@ -97,7 +104,9 @@ class CasesModel(QAbstractTableModel):
         name = self.field(index.column())
         if name in ("_locked", "_select"):
             return base | Qt.ItemFlag.ItemIsUserCheckable
-        if name == "_warnings":
+        case = self.cases[index.row()]
+        if name in ("_warnings", "_tfs") or (case.tfs and (
+                name == "id" or (name in ("steps", "expected_result") and case.tfs.get("problem")))):
             return base
         return base | Qt.ItemFlag.ItemIsEditable
 
@@ -128,6 +137,9 @@ class CasesModel(QAbstractTableModel):
             if role == Qt.ItemDataRole.ToolTipRole:
                 return "Locked test cases are kept unchanged when you regenerate."
             return None
+        if name == "_tfs":
+            text, tip = self.tfs.get(case.row_id, ("", ""))
+            return {Qt.ItemDataRole.DisplayRole: text, Qt.ItemDataRole.ToolTipRole: tip or None}.get(role)
         if name == "_warnings":
             if role == Qt.ItemDataRole.DisplayRole:
                 return "\n".join(f"⚠ {w}" for w in warnings)
@@ -141,6 +153,9 @@ class CasesModel(QAbstractTableModel):
             return self._display(case, name, editing=True)
         if role == Qt.ItemDataRole.ToolTipRole and name == "id" and case.edited:
             return "Edited by you"
+        if role == Qt.ItemDataRole.ToolTipRole and name in ("steps", "expected_result") and case.tfs \
+                and case.tfs.get("problem"):
+            return f"This cannot be edited here: {case.tfs['problem']}. Change it in TFS."
         return None
 
     def setData(self, index, value, role=Qt.ItemDataRole.EditRole) -> bool:  # noqa: N802
@@ -240,6 +255,7 @@ class ResultsPanel(QWidget):
         self.backlog_id: int | None = None
         self.backlog_key = ""
         self.settings = DesignerSettings()
+        self.tfs_marks = lambda _cases: {}  # set by the TFS bar
         self.model = CasesModel(db, self)
         self.table = QTableView()
         self.table.setModel(self.model)
@@ -334,7 +350,7 @@ class ResultsPanel(QWidget):
     def reload(self, select_row_id: int | None = None) -> None:
         cases = content.current_cases(self.db, self.backlog_id) if self.backlog_id is not None else []
         selected = select_row_id if select_row_id is not None else self.selected_row_id()
-        self.model.load(cases, self.settings, self.backlog_key)
+        self.model.load(cases, self.settings, self.backlog_key, self.tfs_marks(cases))
         self.table.resizeColumnsToContents()
         for name, width in (("title", 260), ("preconditions", 240), ("steps", 420), ("expected_result", 260),
                             ("_warnings", 220), ("source_reference", 160)):
@@ -348,10 +364,12 @@ class ResultsPanel(QWidget):
                 self.table.selectRow(row)
         self._fill_tags()
         self._apply_filter()
-        happy = sum(1 for c in cases if c.data.get("type") == "happy_path")
+        own = [c for c in cases if not c.tfs]
+        happy = sum(1 for c in own if c.data.get("type") == "happy_path")
         warned = sum(1 for w in self.model.warnings if w)
         self.summary.setText(
-            f"{len(cases)} test case(s): {happy} happy path(s), {len(cases) - happy} corner case(s)"
+            f"{len(cases)} test case(s): {happy} happy path(s), {len(own) - happy} corner case(s)"
+            + (f", {len(cases) - len(own)} from TFS" if len(own) < len(cases) else "")
             + (f" · {warned} with warnings" if warned else "") if cases
             else "No test cases yet. Generate them on the Backlog tab.")
         self._update_buttons()
@@ -437,7 +455,8 @@ class ResultsPanel(QWidget):
         if row_id is None:
             return
         case = next(c for c in self.model.cases if c.row_id == row_id)
-        answer = QMessageBox.question(self, "Delete test case", f"Delete {case.data.get('id')}?")
+        answer = QMessageBox.question(self, "Delete test case", f"Delete {case.data.get('id')}?" + (
+            " It is only removed here; TFS keeps it." if case.tfs or row_id in self.model.tfs else ""))
         if answer == QMessageBox.StandardButton.Yes:
             content.delete_case(self.db, row_id)
             self.reload()

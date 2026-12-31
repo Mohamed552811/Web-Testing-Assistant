@@ -13,6 +13,7 @@ from wta.db import store
 from wta.db.database import Database
 from wta.db.models import Bug, Scenario, ScenarioKind, Step, StepStatus, TestSession, utcnow
 from wta.db.scenarios import numbered_steps
+from wta.db.designer_models import DesignerTestCase
 from wta.db.tfs_models import TfsBug, TfsConnection, TfsExportedBug, TfsImportedPbi, TfsTestCase
 from wta.results import HIGHLIGHT_SUFFIX
 from wta.tfs.bug_export import RELATED, TESTED_BY, BugItem, BugResult, BugText, bug_fields, file_name
@@ -65,6 +66,9 @@ def _links(orm, scenario: Scenario, connection: TfsConnection) -> tuple[tuple[tu
         case_id = orm.scalars(select(TfsTestCase.tfs_id).where(
             TfsTestCase.case_row_id == scenario.designer_case_id,
             TfsTestCase.collection_url == connection.collection_url).order_by(TfsTestCase.id.desc())).first()
+        row = orm.get(DesignerTestCase, scenario.designer_case_id)
+        if case_id is None and row is not None and row.tfs and row.tfs["collection"] == connection.collection_url:
+            case_id = row.tfs["id"]
         if case_id is not None:
             links.append((TESTED_BY, case_id))
     return tuple(links), retest_of

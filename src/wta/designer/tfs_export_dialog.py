@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from wta import icons
-from wta.db import designer_settings
+from wta.db import designer_settings, tfs_cases
 from wta.db import tfs as store
 from wta.db.designer_content import CaseView
 from wta.designer.tfs_links import TfsLinksBar
@@ -131,6 +131,8 @@ class TfsExportDialog(QDialog):
         self._items: dict[int, QTreeWidgetItem] = {}
         self._data: dict[int, tuple[int, dict]] = {}  # row id: (backlog item in TFS, the app's test case)
         self._known: dict[int, store.TfsTestCase] = {}
+        self._tfs: dict[int, dict] = {}  # row id: a test case that was read from TFS, see wta.db.tfs_cases
+        self._sent_keys: dict[int, set[str]] = {}
         self._sending: set[int] = set()
 
         target = QLabel(f"{self.connection.project} · {self.connection.collection_url}")
@@ -253,8 +255,11 @@ class TfsExportDialog(QDialog):
 
     def _fill(self, current_backlog_id: int | None, selected: set[int]) -> None:
         wanted = [(c.row_id, g.link.tfs_id, c.data.get("title", "")) for g in self.groups
-                  if g.link and g.link.tfs_id for c in g.cases]
-        self._known = store.exported_cases(self.db, self.connection, wanted)
+                  if g.link and g.link.tfs_id for c in g.cases if not c.tfs]
+        self._tfs = {c.row_id: c.tfs for g in self.groups for c in g.cases if c.tfs}
+        read = {tfs["id"] for tfs in self._tfs.values()}
+        self._known = {row_id: known for row_id, known in store.exported_cases(self.db, self.connection, wanted).items()
+                       if known.tfs_id not in read}
         for group in self.groups:
             top = QTreeWidgetItem([group.label, "", ""])
             self.tree.addTopLevelItem(top)
@@ -275,16 +280,30 @@ class TfsExportDialog(QDialog):
                 item.setData(0, Qt.ItemDataRole.UserRole, case.row_id)
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 # A doubtful backlog item starts unticked: the user decides.
-                ticked = current and not group.link.problem and (not selected or case.row_id in selected)
+                ticked = current and not group.link.problem and (not selected or case.row_id in selected) \
+                    and (not case.tfs or bool(tfs_cases.changed_keys(case.data, case.tfs)))
                 top.addChild(item)
                 item.setCheckState(0, Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
-                known = self._known.get(case.row_id)
-                item.setText(2, f"Update {known.tfs_id}" if known else "New")
                 self._items[case.row_id] = item
                 self._data[case.row_id] = (parent_id, case.data)
+                item.setText(2, self._plan_text(case.row_id))
+                if case.tfs and case.tfs["collection"] != self.connection.collection_url:
+                    item.setCheckState(0, Qt.CheckState.Unchecked)
+                    item.setDisabled(True)
+                    item.setText(2, "⚠ from another TFS")
             if current:
                 top.setExpanded(True)
                 self.tree.setCurrentItem(top)
+
+    def _plan_text(self, row_id: int) -> str:
+        """What the export will do with a test case."""
+        if row_id in self._tfs:
+            tfs = self._tfs[row_id]
+            names = [tfs_cases.SENT_NAMES[key] for key in tfs_cases.SENT
+                     if key in tfs_cases.changed_keys(self._data[row_id][1], tfs)]
+            return f"Update {tfs['id']}: {', '.join(names)}" if names else f"{tfs['id']}, no changes"
+        known = self._known.get(row_id)
+        return f"Update {known.tfs_id}" if known else "New"
 
     def columns(self) -> frozenset[str]:
         return frozenset(name for name, box in self.column_boxes.items() if box.isChecked())
@@ -301,6 +320,8 @@ class TfsExportDialog(QDialog):
         self.preview_title.setText(f"Steps of {data.get('id') or data.get('title', '')} as they will be in TFS"
                                    if data else "Select a test case to see its steps as they will be in TFS.")
         steps = cases.action_steps(data, self.columns()) if data else []
+        if row_id in self._tfs and not {"steps", "expected_result"} & tfs_cases.changed_keys(data, self._tfs[row_id]):
+            self.preview_title.setText(f"Steps of {data.get('id')} are not changed and stay as they are in TFS")
         self.preview.setRowCount(len(steps))
         for row, texts in enumerate(steps):
             for column, text in enumerate(texts):
@@ -356,7 +377,7 @@ class TfsExportDialog(QDialog):
     def _update(self) -> None:
         count = len(self.ticked())
         self.export_button.setText(f"Export {count} test case{'s' if count != 1 else ''}" if count else "Export")
-        making = any(row_id not in self._known for row_id in self.ticked())
+        making = any(row_id not in self._known and row_id not in self._tfs for row_id in self.ticked())
         problem = self._new_problem() if making else ""  # they only matter for new test cases
         self.export_button.setEnabled(bool(count) and not self.running and self._paths_valid() and not problem)
         self.export_button.setToolTip(problem)
@@ -369,7 +390,10 @@ class TfsExportDialog(QDialog):
         if item.parent() is None:
             link = self.groups[self.tree.indexOfTopLevelItem(item)].link
             return link.tfs_id if link else None
-        known = self._known.get(item.data(0, Qt.ItemDataRole.UserRole))
+        row_id = item.data(0, Qt.ItemDataRole.UserRole)
+        if row_id in self._tfs:
+            return self._tfs[row_id]["id"]
+        known = self._known.get(row_id)
         return known.tfs_id if known else None
 
     def open_in_tfs(self) -> None:
@@ -391,9 +415,16 @@ class TfsExportDialog(QDialog):
             if self._project_text():
                 extra[self.project_field.ref] = value_of(self.project_field, self._project_text())
         columns = self.columns()
-        items = []
+        items, self._sent_keys = [], {}
         for row_id in rows:
             parent_id, data = self._data[row_id]
+            if tfs := self._tfs.get(row_id):
+                fields, removed, self._sent_keys[row_id] = cases.imported_fields(
+                    data, tfs["base"], tfs_cases.changed_keys(data, tfs), columns)
+                items.append(cases.CaseItem(row_id, parent_id, fields, tfs["id"], parent_id, "", tfs["seen"], columns,
+                                            imported=True, removed_tags=removed))
+                self._items[row_id].setText(2, "Waiting…")
+                continue
             known = self._known.get(row_id)
             items.append(cases.CaseItem(row_id, parent_id, cases.case_fields(data, columns), *(
                 (known.tfs_id, known.parent_tfs_id, known.sent, known.seen) if known else ()), columns=columns))
@@ -402,7 +433,8 @@ class TfsExportDialog(QDialog):
         self._set_running(True)
         self.message.setText(f"Exporting {len(rows)} test case(s)…")
         self.worker.export(self.client, items, area, iteration, self.overwrite.isChecked(),
-                           store.exported_ids(self.db, self.connection), extra)
+                           store.exported_ids(self.db, self.connection)
+                           | {tfs["id"] for tfs in self._tfs.values()}, extra)
 
     def _set_running(self, running: bool) -> None:
         self.running = running
@@ -417,11 +449,15 @@ class TfsExportDialog(QDialog):
         self.results.append(result)
         self._sending.discard(result.row_id)
         item = self._items[result.row_id]
+        parent_id, data = self._data[result.row_id]
         if result.status in (cases.CREATED, cases.UPDATED, cases.UNCHANGED):
-            parent_id, data = self._data[result.row_id]
-            self._known[result.row_id] = store.save_exported_case(self.db, self.connection, result, parent_id,
-                                                                  cases.case_fields(data)[cases.TITLE])
             item.setCheckState(0, Qt.CheckState.Unchecked)  # what stays ticked still needs attention
+            if result.row_id not in self._tfs:
+                self._known[result.row_id] = store.save_exported_case(self.db, self.connection, result, parent_id,
+                                                                      cases.case_fields(data)[cases.TITLE])
+            elif result.status == cases.UPDATED:
+                self._tfs[result.row_id] = tfs_cases.exported(self.db, result.row_id, self._sent_keys[result.row_id],
+                                                              result.seen)
         item.setText(2, STATUS_TEXT[result.status].format(result.tfs_id or ""))
         item.setToolTip(2, result.message)
         self.tree.scrollToItem(item)
@@ -434,8 +470,7 @@ class TfsExportDialog(QDialog):
 
     def _put_back(self) -> None:
         for row_id in self._sending:
-            known = self._known.get(row_id)
-            self._items[row_id].setText(2, f"Update {known.tfs_id}" if known else "New")
+            self._items[row_id].setText(2, self._plan_text(row_id))
         self._sending = set()
         self._set_running(False)
 

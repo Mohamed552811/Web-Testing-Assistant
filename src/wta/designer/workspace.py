@@ -30,6 +30,7 @@ from wta.db import designer_content as content
 from wta.db import designer_settings, generations
 from wta.db import checklists, library, pictures
 from wta.db import workbooks as wb
+from wta.db.tfs_cases import NO_GENERATION
 from wta.designer import export as exporter
 from wta.designer.backlog_panel import BacklogPanel
 from wta.designer.export_dialog import WORKBOOK, ExportDialog
@@ -40,6 +41,7 @@ from wta.designer.history_dialog import HistoryDialog
 from wta.designer.questions_panel import QuestionsPanel
 from wta.designer.results_panel import ResultsPanel
 from wta.designer.search import find
+from wta.designer.tfs_cases_bar import TfsCasesBar
 from wta.designer.tfs_export_dialog import ExportGroup, TfsExportDialog
 from wta.designer.tfs_id_dialog import EditIconDelegate, TfsIdDialog
 from wta.designer.tfs_links import TfsLinksBar
@@ -47,6 +49,7 @@ from wta.tfs.backlogs import Backlog
 from wta.tfs.cases import CREATED, UPDATED
 
 ALL_SHEETS = -1
+KEEP, EDIT = "keep", "edit"  # what a generation may do with the test cases from TFS
 
 
 class DesignerWorkspace(QWidget):
@@ -125,6 +128,9 @@ class DesignerWorkspace(QWidget):
         self.backlog_panel = BacklogPanel(db, self) if db is not None else QWidget()
         self.results_panel = ResultsPanel(db, self) if db is not None else QWidget()
         self.questions_panel = QuestionsPanel(db, self) if db is not None else QWidget()
+        if db is not None:
+            self.tfs_cases = TfsCasesBar(self.tfs_links, self.results_panel)
+            self.results_panel.layout().insertWidget(1, self.tfs_cases)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.backlog_panel, "Backlog")
         self.tabs.addTab(self.results_panel, "Test cases")
@@ -315,6 +321,7 @@ class DesignerWorkspace(QWidget):
         self.backlog_panel.show_backlog(backlog_id, self.workbook_id, sheet.name if sheet else "")
         self._show_tfs_item(backlog_id)
         backlog = self.backlog_panel.backlog
+        self.tfs_cases.show_backlog(backlog_id)
         self.results_panel.show_backlog(backlog_id, backlog.number if backlog else "", designer_settings.load(self.db))
         self.questions_panel.show_backlog(backlog_id)
         self._update_generation_state()
@@ -329,8 +336,8 @@ class DesignerWorkspace(QWidget):
             self.backlog_panel.set_generation_state(False, 0, 0)
             return
         runs = generations.list_runs(self.db, backlog.id)
-        locked = sum(1 for c in self.results_panel.model.cases if c.locked)
-        self.backlog_panel.set_generation_state(content.current_run_id(self.db, backlog.id) is not None, len(runs),
+        locked = sum(1 for c in self.results_panel.model.cases if c.locked and not c.tfs)
+        self.backlog_panel.set_generation_state(any(r.prompt_version != NO_GENERATION for r in runs), len(runs),
                                                 locked)
 
     def _refresh_counts(self) -> None:
@@ -351,13 +358,25 @@ class DesignerWorkspace(QWidget):
         if blocker:
             QMessageBox.warning(self, "Generate test cases", blocker)
             return
+        if self.tfs_cases.busy():
+            QMessageBox.information(self, "Generate test cases", "This backlog's test cases are still being read from "
+                                    "TFS. Try again in a moment.")
+            return
+        cases = content.current_cases(self.db, backlog.id)
+        from_tfs = [c for c in cases if c.tfs]
+        choice = self.ask_about_tfs_cases(len(from_tfs)) if from_tfs else KEEP
+        if choice is None:
+            return
+        editable = [c for c in from_tfs if choice == EDIT and not c.locked and not c.tfs.get("problem")]
         settings = designer_settings.load(self.db)
         panel = self.backlog_panel
-        locked = ([c.data for c in content.current_cases(self.db, backlog.id) if c.locked]
+        locked = ([c.data for c in cases if c.locked and not c.tfs]
                   if panel.keep_locked.isVisible() and panel.keep_locked.isChecked() else [])
         request = generations.request_for_backlog(
             self.db, backlog.id, settings, content.texts(self.db, backlog.id, content.DOMAIN_NOTE),
             content.texts(self.db, backlog.id, content.SUPPLEMENTARY), panel.guidance.text().strip(), locked)
+        request.editable_tfs_cases = [c.data for c in editable]
+        request.kept_tfs_cases = [c.data for c in from_tfs if c not in editable]
         self.run_backlog_id = backlog.id
         self.run = GenerationRun(request, self.work_root or Path("."), self.usage_path, parent=self)
         self.run.progress.connect(lambda text: self._progress(text))
@@ -365,6 +384,25 @@ class DesignerWorkspace(QWidget):
         self.backlog_panel.set_running(True, "Starting…")
         self.status_message.emit(f"Generating test cases for backlog {backlog.number}…")
         self.run.start()
+
+    def ask_about_tfs_cases(self, count: int) -> str | None:
+        """KEEP, EDIT, or None to generate nothing."""
+        box = QMessageBox(QMessageBox.Icon.Warning, "Generate test cases",
+                          f"This backlog has {count} test case(s) from TFS. They may be edited when you generate.",
+                          parent=self)
+        box.setInformativeText(
+            "Keep them as they are: Claude reads them and only adds what is missing.\n\n"
+            "Let Claude edit them: Claude may change their title, steps, priority, tags and preconditions. Test cases "
+            "you locked, and those whose steps cannot be edited here, stay as they are.\n\n"
+            "Either way their text is sent to Claude. TFS itself changes only when you export. Your other test cases "
+            "that are not locked are replaced, and History keeps the current ones.")
+        keep = box.addButton("Keep them as they are", QMessageBox.ButtonRole.AcceptRole)
+        edit = box.addButton("Let Claude edit them", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(keep)
+        keep.setMinimumWidth(190)  # the default button's bold text is wider than Qt reckons
+        box.exec()
+        return {keep: KEEP, edit: EDIT}.get(box.clickedButton())
 
     def _progress(self, text: str) -> None:
         if self.current_backlog_id() == self.run_backlog_id:
@@ -380,12 +418,14 @@ class DesignerWorkspace(QWidget):
     def _generated(self, outcome: GenerationOutcome) -> None:
         backlog_id, self.run = self.run_backlog_id, None
         generations.save_outcome(self.db, backlog_id, outcome)
+        number = next((b.number for s in (self.view.sheets if self.view else []) for b in s.backlogs
+                       if b.id == backlog_id), "")
+        if outcome.ok and number and any(c.tfs for c in content.current_cases(self.db, backlog_id)):
+            content.renumber(self.db, backlog_id, designer_settings.load(self.db), number)  # one may have moved out
         self.backlog_panel.set_running(False, "")
         if backlog_id == self.current_backlog_id():
             self._backlog_chosen(self.backlogs.currentItem())
         # Generation takes minutes: tell the user, also when they are in another window.
-        number = next((b.number for s in (self.view.sheets if self.view else []) for b in s.backlogs
-                       if b.id == backlog_id), "")
         if outcome.ok:
             self.generation_finished.emit(
                 "Test cases ready", f"Backlog {number}: {len(outcome.response.get('test_cases') or [])} test "
@@ -421,6 +461,7 @@ class DesignerWorkspace(QWidget):
         dialog = HistoryDialog(self.db, backlog.id, f"#{backlog.number} {backlog.title}", self)
         dialog.exec()
         if dialog.restored:
+            self.tfs_cases.forget()
             self._backlog_chosen(self.backlogs.currentItem())
             self.status_message.emit("An earlier generation was restored.")
             snackbar.show(self, "Earlier generation restored.")
@@ -488,6 +529,9 @@ class DesignerWorkspace(QWidget):
                 "workbook_id": self.workbook_id, "results": [[r.row_id, r.status, r.tfs_id] for r in dialog.results]})
             done = sum(r.status in (CREATED, UPDATED) for r in dialog.results)
             self.status_message.emit(f"Exported {done} test case(s) to TFS.")
+            self.tfs_cases.forget()
+            self.tfs_cases.show_backlog(self.current_backlog_id())  # reads what TFS holds now
+            self.results_panel.reload()
         dialog.deleteLater()
 
     def write_export(self, target: Path, fmt: str, entries, settings, per_backlog: bool, tag: str) -> list[Path]:

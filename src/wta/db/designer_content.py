@@ -177,6 +177,7 @@ class CaseView:
     data: dict
     locked: bool
     edited: bool
+    tfs: dict | None = None  # set for a test case that was read from TFS: see wta.db.tfs_cases
 
 
 def current_cases(db: Database, backlog_id: int) -> list[CaseView]:
@@ -187,7 +188,7 @@ def current_cases(db: Database, backlog_id: int) -> list[CaseView]:
         rows = orm.scalars(select(DesignerTestCase).where(DesignerTestCase.run_id == run_id,
                                                           DesignerTestCase.deleted_at.is_(None))
                            .order_by(DesignerTestCase.seq))
-        return [CaseView(r.id, r.seq, copy.deepcopy(r.data), r.locked, r.edited) for r in rows]
+        return [CaseView(r.id, r.seq, copy.deepcopy(r.data), r.locked, r.edited, copy.deepcopy(r.tfs)) for r in rows]
 
 
 def _row(orm, row_id: int) -> DesignerTestCase:
@@ -263,6 +264,8 @@ def duplicate_case(db: Database, row_id: int) -> int:
     with db.Session() as orm:
         row = _row(orm, row_id)
         data, backlog_id = copy.deepcopy(row.data), row.backlog_item_id
+        if row.tfs:  # the copy is a test case of its own, not the one in TFS
+            data["id"] = ""
     data["title"] = f"{data.get('title', '')} (copy)"
     return add_case(db, backlog_id, data, after_row_id=row_id)
 
@@ -294,8 +297,9 @@ def renumber(db: Database, backlog_id: int, settings: DesignerSettings, backlog_
     preset = settings.preset()
     number = pb.key_digits(backlog_key)
     with db.Session() as orm, orm.begin():
-        for row in _live_rows(orm, run_id):
-            new_id = expected_id(preset.id_prefix, preset.backlog_pad, preset.seq_pad, number, row.seq)
+        own = [row for row in _live_rows(orm, run_id) if not row.tfs]  # the others are known by their TFS ID
+        for seq, row in enumerate(own, 1):
+            new_id = expected_id(preset.id_prefix, preset.backlog_pad, preset.seq_pad, number, seq)
             if row.data.get("id") != new_id:
                 data = dict(row.data)
                 data["id"] = new_id

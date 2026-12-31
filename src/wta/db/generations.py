@@ -6,9 +6,9 @@ from datetime import datetime
 from sqlalchemy import select
 
 from wta import claude_launcher
-from wta.db import Database
+from wta.db import Database, tfs_cases
 from wta.db import workbooks as wb
-from wta.db.designer_content import CURRENT_STATUSES, linked_ids
+from wta.db.designer_content import CURRENT_STATUSES, current_run_id, linked_ids
 from wta.db.designer_models import BacklogItem, DesignerTestCase, GenerationRun, OpenQuestion
 from wta.db.models import utcnow
 from wta.designer import prompt_builder as pb
@@ -35,7 +35,9 @@ def request_for_backlog(db: Database, backlog_id: int, settings: DesignerSetting
 
 
 def save_outcome(db: Database, backlog_id: int, outcome: GenerationOutcome) -> int:
-    """Store a run (every outcome, including failures); test cases and questions only for a valid answer."""
+    """Store a run (every outcome, including failures); test cases and questions only for a valid answer.
+    Test cases that came from TFS move on to the new run."""
+    before = current_run_id(db, backlog_id)
     with db.Session() as orm, orm.begin():
         run = GenerationRun(
             backlog_item_id=backlog_id, model_id=outcome.model_id, model_resolution=outcome.model_resolution,
@@ -51,6 +53,8 @@ def save_outcome(db: Database, backlog_id: int, outcome: GenerationOutcome) -> i
             for seq, case in enumerate(response.get("test_cases") or [], 1):
                 orm.add(DesignerTestCase(run_id=run.id, backlog_item_id=backlog_id, case_id=case["id"], seq=seq,
                                          data=case, locked=case["id"] in outcome.locked_ids))
+            orm.flush()
+            tfs_cases.carry_over(orm, before, run, set(outcome.editable_tfs_ids))
             for text in response.get("open_questions") or []:
                 orm.add(OpenQuestion(backlog_item_id=backlog_id, run_id=run.id, text=text))
         return run.id
