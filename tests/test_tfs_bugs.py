@@ -326,7 +326,7 @@ class CommentTests(AppCase):
     def test_import_button_needs_a_connection(self):
         smoke = ScenarioTab(self.db, kind=ScenarioKind.SMOKE)
         self.addCleanup(smoke.deleteLater)
-        self.assertTrue(smoke.tfs_import_button.isHidden())
+        self.assertFalse(smoke.tfs_import_button.isHidden())  # it imports backlog items
         store.remove(self.db)
         self.tab.load_tfs_connection()
         self.assertTrue(self.tab.tfs_import_button.isHidden())

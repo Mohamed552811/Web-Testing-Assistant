@@ -39,7 +39,7 @@ def save(db: Database, values: ConnectionInput) -> TfsConnection:
             orm.add(row)
         elif (row.collection_url, row.project) != (values.collection_url, values.project):
             orm.execute(delete(TfsBacklog))  # found in another project
-            row.last_area = row.last_iteration = row.field_values = None
+            row.last_area = row.last_iteration = row.field_values = row.bug_link = None
         for name, value in vars(values).items():
             setattr(row, name, value)
     return row
@@ -92,6 +92,13 @@ def remember_field_values(db: Database, kind: str, values: dict[str, str]) -> No
         if row is not None and values:
             stored = json.loads(row.field_values or "{}")
             row.field_values = json.dumps({**stored, kind: {**stored.get(kind, {}), **values}})
+
+
+def remember_bug_link(db: Database, link: str) -> None:
+    with db.Session.begin() as orm:
+        row = orm.scalars(select(TfsConnection).order_by(TfsConnection.id).limit(1)).first()
+        if row is not None:
+            row.bug_link = link
 
 
 def _exported(orm, connection: TfsConnection) -> list[TfsTestCase]:

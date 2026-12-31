@@ -260,6 +260,7 @@ class SmokePageInput:
     login_needed: bool = False
     page_information: str = ""
     expected_elements: str = ""
+    requirements: str = ""  # what the page must do; each becomes a check
 
     def cleaned(self) -> "SmokePageInput":
         name = self.page_name.strip()
@@ -271,12 +272,13 @@ class SmokePageInput:
         return SmokePageInput(
             page_name=name, url=url, how_to_reach=self.how_to_reach.strip(), login_needed=bool(self.login_needed),
             page_information=self.page_information.strip(), expected_elements=self.expected_elements.strip(),
+            requirements=self.requirements.strip(),
         )
 
     @classmethod
     def of(cls, page: SmokePage) -> "SmokePageInput":
         return cls(page.page_name, page.url, page.how_to_reach, page.login_needed, page.page_information,
-                   page.expected_elements)
+                   page.expected_elements, page.requirements or "")
 
 
 def add_smoke_page(db: Database, session_id: int, batch: int, data: SmokePageInput) -> Scenario:

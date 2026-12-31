@@ -26,6 +26,7 @@ class FakeTfs:
         self.files: dict[str, bytes] = {}  # attachments: ID -> content
         # Rules of the project: work item type -> {reference name: (name, type, allowed values)}
         self.required: dict[str, dict[str, tuple]] = {}
+        self.refused_links: set[str] = set()  # link types the project does not allow
         self.lists_rules = False  # whether a refusal lists every field, or only names the first one
         self.bug_fields = ["Microsoft.VSTS.TCM.ReproSteps", "Microsoft.VSTS.TCM.SystemInfo",
                            "Microsoft.VSTS.Common.Severity", "Microsoft.VSTS.Common.Priority"]
@@ -86,8 +87,17 @@ class FakeTfs:
         if method == "GET" and path == f"{collection}/connectionData":
             return 200, {"authenticatedUser": {"providerDisplayName": USER}}
         if method == "GET" and path == f"{collection}/wit/workitemrelationtypes":
-            return 200, {"value": [{"referenceName": "Microsoft.VSTS.Common.TestedBy-Reverse", "name": "Tests"},
-                                   {"referenceName": "System.LinkTypes.Hierarchy-Forward", "name": "Child"}]}
+            kinds = (("Microsoft.VSTS.Common.TestedBy-Reverse", "Tests"), ("System.LinkTypes.Related", "Related"),
+                     ("System.LinkTypes.Hierarchy-Forward", "Child"), ("System.LinkTypes.Hierarchy-Reverse", "Parent"),
+                     ("System.LinkTypes.Dependency-Reverse", "Predecessor"),
+                     ("System.LinkTypes.Remote.Related", "Remote Related"),
+                     ("Microsoft.VSTS.TestCase.SharedStepReferencedBy-Reverse", "Shared Steps"))
+            return 200, {"value": [
+                *({"referenceName": ref, "name": name, "attributes": {"usage": "workItemLink", "enabled": True}}
+                  for ref, name in kinds),
+                {"referenceName": "System.LinkTypes.Old", "name": "Old",
+                 "attributes": {"usage": "workItemLink", "enabled": False}},
+                {"referenceName": "AttachedFile", "name": "Attached File", "attributes": {"usage": "resourceLink"}}]}
         if method == "GET" and path == f"{collection}/wit/workitems":
             ids = [int(i) for i in query["ids"].split(",")]
             made = {i: {"id": i, "fields": self.items[i]["fields"]} for i in ids if i in self.items}
@@ -108,6 +118,9 @@ class FakeTfs:
                 return 415, {"message": "wrong content type"}
             if refusal := self._broken_rules(route.removeprefix("workitems/"), body):
                 return 400, refusal
+            if any(isinstance(step.get("value"), dict) and step["value"].get("rel") in self.refused_links
+                   for step in body):
+                return 400, {"message": "The link is not allowed."}
             if query.get("validateOnly") == "true":
                 return 200, {"id": 0, "fields": {}}
             self.saved += 1
@@ -125,7 +138,8 @@ class FakeTfs:
             return 200, {"workItemRelations": [{"target": {"id": i}} for i in self.items]}
         if method == "POST" and route == "wiql" and "IN GROUP" in body["query"]:
             return 200, {"workItems": [{"id": i} for i, item in self.items.items()
-                                       if item["fields"]["System.WorkItemType"] == "Bug"
+                                       if item["fields"]["System.WorkItemType"] == (
+                                           "Bug" if "BugCategory" in body["query"] else "Product Backlog Item")
                                        and ("[System.Title] = " not in body["query"] or "[System.Title] = '" + item[
                                            "fields"]["System.Title"].replace("'", "''") + "'" in body["query"])
                                        ][:int(query["$top"])]}
@@ -160,6 +174,7 @@ class FakeTfs:
             "fields": [{"referenceName": ref, "name": name, "type": kind} for rules in self.required.values()
                        for ref, (name, kind, _allowed) in rules.items()],
             "workitemtypes/Bug/states": [{"name": "New"}, {"name": "Resolved"}],
+            "workitemtypes/Product Backlog Item/states": [{"name": "New"}, {"name": "Approved"}],
             "workitemtypes": [{"name": "Bug"}, {"name": "Test Case"}, {"name": "Product Backlog Item"}],
             "workitemtypecategories": [
                 {"referenceName": "Microsoft.RequirementCategory",

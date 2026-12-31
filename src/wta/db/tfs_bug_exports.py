@@ -13,7 +13,7 @@ from wta.db import store
 from wta.db.database import Database
 from wta.db.models import Bug, Scenario, ScenarioKind, Step, StepStatus, TestSession, utcnow
 from wta.db.scenarios import numbered_steps
-from wta.db.tfs_models import TfsBug, TfsConnection, TfsExportedBug, TfsTestCase
+from wta.db.tfs_models import TfsBug, TfsConnection, TfsExportedBug, TfsImportedPbi, TfsTestCase
 from wta.results import HIGHLIGHT_SUFFIX
 from wta.tfs.bug_export import RELATED, TESTED_BY, BugItem, BugResult, BugText, bug_fields, file_name
 from wta.tfs.cases import title_key
@@ -70,6 +70,12 @@ def _links(orm, scenario: Scenario, connection: TfsConnection) -> tuple[tuple[tu
     return tuple(links), retest_of
 
 
+def _backlog_id(orm, scenario: Scenario, connection: TfsConnection) -> int | None:
+    """The TFS backlog item this smoke test checks."""
+    pbi = orm.get(TfsImportedPbi, scenario.tfs_pbi_id) if scenario.tfs_pbi_id is not None else None
+    return pbi.tfs_id if pbi is not None and pbi.collection_url == connection.collection_url else None
+
+
 def _exported(orm, connection: TfsConnection) -> dict[int, TfsExportedBug]:
     return {row.step_id: row for row in orm.scalars(
         select(TfsExportedBug).where(TfsExportedBug.collection_url == connection.collection_url,
@@ -92,14 +98,15 @@ def candidates(db: Database, session_id: int, kind: ScenarioKind, connection: Tf
         for scenario in orm.scalars(select(Scenario).where(Scenario.session_id == session_id, Scenario.kind == kind)
                                     .order_by(Scenario.batch_number, Scenario.position)):
             links, retest_of = _links(orm, scenario, connection)
+            backlog_id = _backlog_id(orm, scenario, connection)
             for step in scenario.steps:
                 if not step.bugs or step.final_status not in (None, StepStatus.FAIL):
                     continue
                 bug, known = step.bugs[0], exported.get(step.id)
                 text = _text(bug, step, scenario, session, redact)
                 source = json.loads(bug.claude_original)["title"] if bug.claude_original else bug.title
-                item = BugItem(step.id, bug_fields(text), _screenshots(step), links,
-                               *((known.tfs_id, known.sent, known.seen) if known else ()))
+                item = BugItem(step.id, bug_fields(text), _screenshots(step), links, backlog_id,
+                               **({"tfs_id": known.tfs_id, "sent": known.sent, "seen": known.seen} if known else {}))
                 other = known is not None and title_key(known.source_title) != title_key(redact(source))
                 found.append(Candidate(item, text, scenario.batch_number, scenario.name, step.order,
                                        step.final_status == StepStatus.FAIL, redact(source), retest_of,

@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QFormLayout,
     QHBoxLayout,
@@ -68,6 +69,13 @@ class TfsBugExportDialog(QDialog):
         form.addRow("Project", target)
         form.addRow("Area path", self.area)
         form.addRow("Iteration path", self.iteration)
+        self.link = QComboBox()
+        self.link.setAccessibleName("Link to backlog item")
+        self.link.setToolTip("For new bugs, and for bugs that have no link to the item yet. A link that is there "
+                             "stays as it is.")
+        self.link_label = QLabel("Link to backlog item")
+        form.addRow(self.link_label, self.link)
+        self.form = form
         self.required = RequiredBox("bug")
         self.required.remembered = store.field_values(self.connection, "bug") if self.connection else {}
 
@@ -144,7 +152,8 @@ class TfsBugExportDialog(QDialog):
             self.busy = "target"
             self.message.setText("Reading the areas and iterations from TFS…")
             sample = next((bug.item.fields for bug in self.bugs.values()), None)
-            self.worker.start("target", lambda: bug_export.target(self.client, sample))
+            with_links = any(bug.item.backlog_id for bug in self.bugs.values())
+            self.worker.start("target", lambda: bug_export.target(self.client, sample, with_links))
         self._show_current()
 
     # --- what can be exported ---------------------------------------------------------------------------
@@ -239,6 +248,8 @@ class TfsBugExportDialog(QDialog):
         fields = bug.item.fields
         more = [f"Priority {fields[cases.PRIORITY]} · Severity {fields[SEVERITY]} · Tag {fields[cases.TAGS]}"]
         more += [f"{_LINK_TEXT[kind]} {tfs_id}" for kind, tfs_id in bug.item.links]
+        if bug.item.backlog_id:
+            more.append(f"Found by the smoke test of backlog item {bug.item.backlog_id}")
         more.append(f"Screenshots: {len(bug.item.files)}")
         return (f"<h3>{cases.html_text(fields[cases.TITLE])}</h3><p>{'<br/>'.join(more)}</p>{fields[REPRO_STEPS]}"
                 f"<p><b>System info:</b><br/>{fields.get(bug_export.SYSTEM_INFO, '')}</p>")
@@ -271,7 +282,11 @@ class TfsBugExportDialog(QDialog):
         self.new_box.setEnabled(not self.busy and (existing is not None or current in self.as_new))
         self.new_box.setText(f"Selected bug: make a new one in TFS instead of using {existing}" if existing
                              else "Selected bug: make a new one in TFS")
-        for widget in (self.area, self.iteration, self.required):
+        backlogs = sorted({b for i in self.ticked() if (b := self.bugs[i].item.backlog_id)})
+        self.form.setRowVisible(self.link, bool(backlogs))
+        self.link_label.setText(f"Link to backlog item {backlogs[0]}" if len(backlogs) == 1 else
+                                "Link to its backlog item")
+        for widget in (self.area, self.iteration, self.link, self.required):
             widget.setEnabled(not self.busy and self.target is not None)
         exporting = self.busy == "export"
         self.tree.setEnabled(not exporting)
@@ -293,7 +308,10 @@ class TfsBugExportDialog(QDialog):
         area, iteration, overwrite = self.area.currentText(), self.iteration.currentText(), self.overwrite.isChecked()
         store.remember_paths(self.db, area, iteration)
         store.remember_field_values(self.db, "bug", self.required.texts())
-        items = [replace(self.bugs[i].item, as_new=i in self.as_new) for i in ids]
+        link = self.link.currentData() or bug_export.NO_LINK
+        if any(self.bugs[i].item.backlog_id for i in ids):
+            store.remember_bug_link(self.db, link)
+        items = [replace(self.bugs[i].item, as_new=i in self.as_new, backlog_link=link) for i in ids]
         first_new = next((item for item in items if item.tfs_id is None or item.as_new), None)
         extra = {} if self.required.problem() else self.required.values()  # also for one that TFS deleted
         claimed = tfs_bug_exports.claimed_ids(self.db, self.connection)
@@ -341,6 +359,10 @@ class TfsBugExportDialog(QDialog):
                                            (self.iteration, result.iterations, self.connection.last_iteration)):
                     combo.addItems(names)
                     combo.setCurrentIndex(max(0, combo.findText(last or "", Qt.MatchFlag.MatchExactly)))
+                for ref, name in [*result.link_types, (bug_export.NO_LINK, "No link")]:
+                    self.link.addItem(name, ref)
+                last = self.connection.bug_link
+                self.link.setCurrentIndex(max(0, self.link.findData(bug_export.RELATED if last is None else last)))
                 self.message.setText("")
                 self.required.add(result.required)
         else:

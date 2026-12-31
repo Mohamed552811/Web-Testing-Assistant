@@ -878,7 +878,8 @@ class MainWindow(QMainWindow):
         def smoke_context(scenario):
             page = vars(sc.SmokePageInput.of(scenario.smoke_page))
             fill = fillers[scenario.id].fill
-            return SmokeContext(**{k: fill(v) if isinstance(v, str) and k != "url" else v for k, v in page.items()})
+            return SmokeContext(**{k: fill(v) if isinstance(v, str) and k not in ("url", "requirements") else v
+                                   for k, v in page.items()})
 
         jobs = [
             ScenarioJob(
