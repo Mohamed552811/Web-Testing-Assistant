@@ -64,8 +64,9 @@ def expected_id(prefix: str, backlog_pad: int, seq_pad: int, number: int, sequen
     return f"{prefix}-{str(number).zfill(backlog_pad)}-{str(sequence).zfill(seq_pad)}"
 
 
-def validate(data, settings: DesignerSettings, backlog_key: str) -> ValidationResult:
-    """Schema (a) plus the cross-field rules for the requested backlog."""
+def validate(data, settings: DesignerSettings, backlog_key: str, others_exist: bool = False) -> ValidationResult:
+    """Schema (a) plus the cross-field rules for the requested backlog. With `others_exist` the backlog has test cases
+    that are not in the answer, so it may have no happy path of its own."""
     numeric = is_numeric_key(backlog_key)
     data = normalize(data, settings) if isinstance(data, dict) else data
     result = ValidationResult(data if isinstance(data, dict) else {})
@@ -125,7 +126,7 @@ def validate(data, settings: DesignerSettings, backlog_key: str) -> ValidationRe
                     result.errors.append(f"{where}: a {high} happy_path needs the \"smoke\" tag.")
             elif tags:
                 result.errors.append(f"{where}: tags must be empty (tag suggestions are off).")
-    if not any(case["type"] == "happy_path" for case in cases):
+    if not others_exist and not any(case["type"] == "happy_path" for case in cases):
         result.errors.append("At least one happy_path test case is required.")
     return result
 

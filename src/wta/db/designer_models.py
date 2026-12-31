@@ -195,6 +195,7 @@ class DesignerTestCase(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
+    tfs: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))  # read from TFS: see wta.db.tfs_cases
 
     run: Mapped[GenerationRun] = relationship(back_populates="test_cases")
 

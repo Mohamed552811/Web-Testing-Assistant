@@ -6,7 +6,7 @@ names at least one field, which gets a trial value until the server accepts or n
 
 import re
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 from wta.tfs.client import TfsClient, TfsError
@@ -23,6 +23,7 @@ class RequiredField:
     name: str
     type: str = "string"
     values: tuple[str, ...] = ()  # the allowed ones; empty when anything goes
+    default: str = ""
 
 
 def value_of(field: RequiredField, text: str):
@@ -64,8 +65,32 @@ def _fields(client: TfsClient, kind: str) -> dict[str, RequiredField]:
         type_ = types.get(ref, "string")
         values = ("Yes", "No") if type_ == YES_NO else () if type_ in ("identity", "treePath") else tuple(
             str(v) for v in f.get("allowedValues") or () if isinstance(v, (str, int, float)) and str(v).strip())
-        found[ref] = RequiredField(ref, f.get("name") or ref, type_, values)
+        found[ref] = RequiredField(ref, f.get("name") or ref, type_, values, _text(f.get("defaultValue")))
     return found
+
+
+def _text(value) -> str:
+    """A field's value the way value_of() reads it."""
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    return str(value).strip() if isinstance(value, (str, int, float)) else ""
+
+
+def named_field(client: TfsClient, kind: str, name: str, fields: dict) -> RequiredField | None:
+    """The field of a work item type with this name on the form, with its options and its default, or None. A default
+    that only the project's rules set is read from a trial with `fields` that saves nothing."""
+    field = next((f for f in _fields(client, kind).values() if f.name.casefold() == name.casefold()), None)
+    if field is None or field.default:
+        return field
+    try:
+        made = client.call("POST", f"/wit/workitems/${urllib.parse.quote(kind, safe='')}", patch=True,
+                           query={"validateOnly": "true"},
+                           body=[{"op": "add", "path": f"/fields/{ref}", "value": v} for ref, v in fields.items()])
+    except TfsError as error:
+        if error.status in (0, 401, 403):
+            raise
+        return field  # another required field is missing, so the server does not say
+    return replace(field, default=_text((made.get("fields") or {}).get(field.ref)))
 
 
 def _named(error: TfsError, known: dict[str, RequiredField]) -> list[RequiredField]:

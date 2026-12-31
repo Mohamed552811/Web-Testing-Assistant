@@ -155,6 +155,12 @@ def exported_cases(db: Database, connection: TfsConnection,
     return found
 
 
+def exported_from(db: Database, connection: TfsConnection, row_ids: set[int]) -> set[int]:
+    """The IDs in TFS of these rows of the app."""
+    with db.Session() as orm:
+        return {row.tfs_id for row in _exported(orm, connection) if row.case_row_id in row_ids}
+
+
 def save_exported_case(db: Database, connection: TfsConnection, result: CaseResult, parent_id: int,
                        title: str) -> TfsTestCase:
     with db.Session.begin() as orm:

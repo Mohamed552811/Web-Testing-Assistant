@@ -25,12 +25,14 @@ from sqlalchemy import select
 from wta.db import designer_content as content
 from wta.db import tfs as store
 from wta.db import workbooks as wb
-from wta.db.designer_models import ExportLog
+from wta.db.designer_models import DesignerTestCase, ExportLog
 from wta.designer import workspace as workspace_module
 from wta.designer.tfs_export_dialog import ExportGroup, TfsExportDialog
 from wta.designer.workspace import DesignerWorkspace
 from wta.tfs import cases
 from wta.tfs.client import TfsClient, TfsError
+from wta.tfs.required import named_field
+from wta.tfs.results import split_results
 
 AREA, SPRINT = f"{PROJECT}\\Orders", f"{PROJECT}\\Sprint 1"
 CASE = {"id": "TC-016-01", "title": "Verify that an invoice is made", "priority": "High", "tags": ["smoke", "regression"],
@@ -40,22 +42,64 @@ CASE = {"id": "TC-016-01", "title": "Verify that an invoice is made", "priority"
 
 
 class FieldTests(unittest.TestCase):
-    def test_assert_lines_become_expected_results(self):
-        self.assertEqual([("Open the order.", ""), ("Click \"Invoice\".", "The total is < 100.\nIt is saved."),
-                          ("Close it.", "The invoice exists.")], cases.action_steps(CASE))
-        self.assertEqual([("Assert that it opens.", "")], cases.action_steps({"steps": ["Assert that it opens."]}))
-        self.assertEqual([("Save.", "Saved")], cases.action_steps({"steps": [{"action": "Save.", "expected": "Saved"}],
-                                                                  "expected_result": "Done"}))
+    def test_every_expected_result_is_a_step_of_its_own(self):
+        self.assertEqual([("Open the order.", ""), ("Click \"Invoice\".", ""), ("", "The total is < 100."),
+                          ("", "It is saved."), ("Close it.", ""), ("", "The invoice exists.")],
+                         cases.action_steps(CASE))
+        self.assertEqual([("", "It opens.")], cases.action_steps({"steps": ["Assert that it opens."]}))
+        self.assertEqual([("Save.", ""), ("", "Saved."), ("", "Listed"), ("", "Done")], cases.action_steps(
+            {"steps": [{"action": "Save.", "expected": "Saved.\nListed"}], "expected_result": "Done"}))
         self.assertEqual([("", "Done")], cases.action_steps({"steps": [], "expected_result": "Done"}))
+        self.assertEqual(("Close it.", ""), cases.action_steps(CASE, cases.DEFAULT_COLUMNS - {"expected_result"})[-1])
+
+    def test_the_final_result_is_not_sent_twice(self):
+        steps = ["Save.", "Assert that the order is saved."]
+        self.assertEqual([("Save.", ""), ("", "The order is saved."), ("", "It is listed")], cases.action_steps(
+            {"steps": steps, "expected_result": "The order is saved\nIt is listed"}))
+        self.assertEqual(4, len(cases.action_steps(  # the same check after another action is a check of its own
+            {"steps": [*steps, "Close."], "expected_result": "The order is saved"})))
+
+    def test_splitting(self):
+        for text, expected in {
+            "1. Saved\n2) Listed\n- Third\n\n• Fourth": ["Saved", "Listed", "Third", "Fourth"],
+            "The order is saved. A message appears; The form closes": ["The order is saved.", "A message appears",
+                                                                      "The form closes"],
+            "Total is 1.5, tax and net are shown": ["Total is 1.5, tax and net are shown"],
+            "A total (e.g. Net) is shown, e.g. The net": ["A total (e.g. Net) is shown, e.g. The net"],
+            "“Saved. Continue?” appears. It closes": ["“Saved. Continue?” appears.", "It closes"],
+            'The text "Saved. Continue?" appears': ['The text "Saved. Continue?" appears'],
+            "The form shows:\n- Name\n- Date\nIt is empty": ["The form shows: Name", "The form shows: Date",
+                                                             "It is empty"],
+            "تم حفظ الطلب. تظهر رسالة؛ يغلق النموذج": ["تم حفظ الطلب.", "تظهر رسالة", "يغلق النموذج"],
+            "2026-12-31 is shown": ["2026-12-31 is shown"], "-5 is refused": ["-5 is refused"], " \n": [],
+        }.items():
+            with self.subTest(text):
+                self.assertEqual(expected, split_results(text))
 
     def test_steps_xml(self):
         root = ElementTree.fromstring(cases.steps_xml(cases.action_steps(CASE)))
-        self.assertEqual(("0", "4"), (root.get("id"), root.get("last")))
-        self.assertEqual([("2", "ActionStep"), ("3", "ValidateStep"), ("4", "ValidateStep")],
-                         [(s.get("id"), s.get("type")) for s in root])
-        self.assertEqual(["<P>Click \"Invoice\".</P>", "<P>The total is &lt; 100.<br/>It is saved.</P>"],
-                         [p.text for p in root[1].findall("parameterizedString")])
+        self.assertEqual(("0", "7"), (root.get("id"), root.get("last")))
+        self.assertEqual([("2", "ActionStep"), ("3", "ActionStep"), ("4", "ValidateStep"), ("5", "ValidateStep"),
+                          ("6", "ActionStep"), ("7", "ValidateStep")], [(s.get("id"), s.get("type")) for s in root])
+        self.assertEqual(["<P></P>", "<P>The total is &lt; 100.</P>"],
+                         [p.text for p in root[2].findall("parameterizedString")])
         ElementTree.fromstring(cases.steps_xml([("a\x0bb ]]> <script>", "ü")]))  # still valid XML
+
+    def test_columns(self):
+        data = {**CASE, "type": "happy_path", "basis": "specified"}
+        everything = cases.case_fields(data, frozenset(cases.COLUMNS))
+        self.assertTrue(everything[cases.DESCRIPTION].endswith(
+            "<p>Test case: TC-016-01 · Source: D4 · Type: happy path · Basis: specified</p>"))
+        self.assertNotIn("Type", cases.case_fields(data)[cases.DESCRIPTION])
+        self.assertEqual({cases.TITLE, cases.STEPS}, set(cases.case_fields(data, frozenset())))
+
+    def test_parts_of_the_description_that_are_not_sent_are_kept(self):
+        old = cases.case_fields({**CASE, "source_reference": "Book · Sheet · #4"})[cases.DESCRIPTION]
+        columns = frozenset({"id"})
+        new = cases.case_fields({**CASE, "id": "TC-2"}, columns)[cases.DESCRIPTION]
+        self.assertEqual("<p>Test case: TC-2</p>", new)
+        self.assertEqual(old.replace("TC-016-01", "TC-2"), cases.keep_unsent(new, old, columns))
+        self.assertEqual(new, cases.keep_unsent(new, "<div>Something else</div>", columns))
 
     def test_fields(self):
         fields = cases.case_fields(CASE)
@@ -90,6 +134,31 @@ class ServerTests(unittest.TestCase):
 
     def renamed(self, title):
         return cases.case_fields({**CASE, "title": title})
+
+    def test_an_unticked_column_stays_as_it_is_in_tfs(self):
+        [made] = self.export(self.item)
+        before = dict(self.server.items[made.tfs_id]["fields"])
+        columns = frozenset()
+        fields = cases.case_fields({**CASE, "title": "Renamed", "priority": "Low", "tags": ["new"]}, columns)
+        [result] = self.export(self.again(made, fields=fields, columns=columns))
+        after = self.server.items[made.tfs_id]["fields"]
+        self.assertEqual((cases.UPDATED, "Renamed"), (result.status, after[cases.TITLE]))
+        for name in (cases.PRIORITY, cases.TAGS, cases.DESCRIPTION):
+            self.assertEqual(before[name], after[name])
+        self.assertEqual(cases.UNCHANGED, self.export(self.again(result, fields=fields, columns=columns))[0].status)
+
+    def test_the_project_field(self):
+        def find():
+            return named_field(self.client, "Test Case", "Project", {cases.TITLE: "x"})
+        self.assertIsNone(find())
+        field = {"referenceName": "Custom.Project", "name": "Project", "allowedValues": ["Shop", "Stock"]}
+        self.server.form_fields = {"Test Case": [field]}
+        self.assertEqual(("Custom.Project", ("Shop", "Stock"), ""), (find().ref, find().values, find().default))
+        self.server.rule_defaults = {"Custom.Project": "Stock"}
+        self.assertEqual("Stock", find().default)
+        field["defaultValue"] = "Shop"
+        self.assertEqual("Shop", find().default)
+        self.assertEqual(0, self.server.saved)
 
     def test_paths(self):
         self.assertEqual(([PROJECT, AREA], [PROJECT, SPRINT]), cases.paths(self.client))
@@ -232,6 +301,55 @@ class DialogTests(Fixture):
         self.export(again)
         self.assertEqual("Result: 2 already up to date.", again.message.text())
         self.assertEqual(2, len(self.server.items))
+
+    def test_project_field_of_the_form(self):
+        self.assertIsNone(self.dialog().project_input)
+        self.server.form_fields = {"Test Case": [{"referenceName": "Custom.Project", "name": "Project",
+                                                  "allowedValues": ["Shop", "Stock"], "defaultValue": "Stock"}]}
+        dialog = self.dialog()
+        self.assertEqual("Stock", dialog.project_input.currentText())
+        dialog.project_input.setCurrentText("Shop")
+        self.export(dialog)
+        self.assertEqual({"Shop"}, {i["fields"]["Custom.Project"] for i in self.server.items.values()})
+        with self.db.Session.begin() as orm:  # changed in the app, so the next export updates it
+            row = orm.scalars(select(DesignerTestCase)).first()
+            row.data = {**row.data, "expected_result": "Something else"}
+        again = self.dialog()
+        self.assertEqual("Stock", again.project_input.currentText())  # the default of TFS comes first
+        self.export(again)
+        self.assertEqual({"Shop"}, {i["fields"]["Custom.Project"] for i in self.server.items.values()})
+        del self.server.form_fields["Test Case"][0]["defaultValue"]
+        self.assertEqual("Stock", self.dialog().project_input.currentText())  # chosen last
+
+    def test_a_required_project_field_is_asked_for_once(self):
+        rules = {**self.server.required.get("Test Case", {}), "Custom.Project": ("Project", "string", ["Shop"])}
+        self.server.required = {"Test Case": rules}
+        dialog = self.dialog()
+        self.assertNotIn("Custom.Project", dialog.required.inputs)
+        self.assertFalse(dialog.export_button.isEnabled())
+        self.assertIn("Project", dialog.export_button.toolTip())
+        dialog.project_input.setCurrentText("Shop")
+        self.export(dialog)
+        self.assertEqual("Result: 2 created.", dialog.message.text())
+
+    def test_columns_and_preview(self):
+        dialog = self.dialog()
+        self.assertEqual(0, dialog.preview.rowCount())
+        dialog.tree.setCurrentItem(dialog.tree.topLevelItem(0).child(0))
+        rows = dialog.preview.rowCount()
+        self.assertEqual(("", True), (dialog.preview.item(rows - 1, 0).text(),
+                                      bool(dialog.preview.item(rows - 1, 1).text())))
+        dialog.column_boxes["priority"].setChecked(False)
+        dialog.column_boxes["type"].setChecked(True)
+        self.export(dialog)
+        made = next(iter(self.server.items.values()))["fields"]
+        self.assertNotIn(cases.PRIORITY, made)
+        self.assertIn("Type: happy path", made[cases.DESCRIPTION])
+        again = self.dialog()  # remembered
+        self.assertEqual((False, True), (again.column_boxes["priority"].isChecked(),
+                                         again.column_boxes["type"].isChecked()))
+        self.export(again)
+        self.assertEqual("Result: 2 already up to date.", again.message.text())
 
     def test_generating_again_updates_the_test_case_with_the_same_title(self):
         self.export(self.dialog())

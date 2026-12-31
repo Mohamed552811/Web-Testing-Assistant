@@ -26,6 +26,8 @@ class FakeTfs:
         self.files: dict[str, bytes] = {}  # attachments: ID -> content
         # Rules of the project: work item type -> {reference name: (name, type, allowed values)}
         self.required: dict[str, dict[str, tuple]] = {}
+        self.form_fields: dict[str, list[dict]] = {}  # work item type -> more fields on its form, none required
+        self.rule_defaults: dict = {}  # what the project's rules fill in for a new work item
         self.refused_links: set[str] = set()  # link types the project does not allow
         self.lists_rules = False  # whether a refusal lists every field, or only names the first one
         self.bug_fields = ["Microsoft.VSTS.TCM.ReproSteps", "Microsoft.VSTS.TCM.SystemInfo",
@@ -100,7 +102,9 @@ class FakeTfs:
                 {"referenceName": "AttachedFile", "name": "Attached File", "attributes": {"usage": "resourceLink"}}]}
         if method == "GET" and path == f"{collection}/wit/workitems":
             ids = [int(i) for i in query["ids"].split(",")]
-            made = {i: {"id": i, "fields": self.items[i]["fields"]} for i in ids if i in self.items}
+            made = {i: {"id": i, "fields": self.items[i]["fields"],
+                        **({"relations": self.items[i]["relations"]} if query.get("$expand") == "relations" else {})}
+                    for i in ids if i in self.items}
             if len(ids) > 200:
                 return 400, {"message": "too many ids"}
             if query.get("errorPolicy") != "omit" and set(ids) - set(ITEMS) - set(made):
@@ -122,7 +126,7 @@ class FakeTfs:
                    for step in body):
                 return 400, {"message": "The link is not allowed."}
             if query.get("validateOnly") == "true":
-                return 200, {"id": 0, "fields": {}}
+                return 200, {"id": 0, "fields": dict(self.rule_defaults)}
             self.saved += 1
             return self._write(route.removeprefix("workitems/"), body)
         if method == "POST" and route == "attachments":
@@ -195,6 +199,8 @@ class FakeTfs:
                 {"referenceName": ref, "name": name, "alwaysRequired": False,
                  **({"allowedValues": allowed} if query.get("$expand") == "allowedValues" else {})}
                 for ref, (name, _type, allowed) in rules.items()]
+        for kind, more in self.form_fields.items():
+            answers[f"workitemtypes/{kind}/fields"] += more
         return (200, {"value": answers[route]}) if route in answers else (404, {"message": f"No route: {route}"})
 
     def _broken_rules(self, target: str, patch: list[dict]) -> dict | None:

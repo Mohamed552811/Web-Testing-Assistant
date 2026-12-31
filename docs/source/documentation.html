@@ -872,9 +872,27 @@ shows the item's state; ⚠ marks what to check, such as a missing item, another
 <figcaption><b>Figure 32.</b> Exporting test cases under their backlog item.</figcaption></figure>
 <ul>
   <li><b>Export to TFS…</b> lists the test cases; tick the ones to send and choose the area and iteration for new ones.</li>
-  <li>“Assert that …” steps become the expected result of the step before them. Preconditions go into the description.</li>
+  <li><b>Columns</b> chooses what is sent; title and steps always are. A column that is not ticked stays as it is in TFS. Only
+      expected results, which are steps, are then taken out.</li>
+  <li>Each expected result becomes a step of its own with an empty action. A text with several results becomes several steps.
+      Select a test case to see its steps before you send them.</li>
+  <li><b>Project</b> appears when the test case form in TFS has a field with this name. It is used for new test cases.</li>
   <li>Exporting again updates the same work items. One that was changed in TFS, or that already exists there with the same
       title, is skipped unless you tick <b>Overwrite</b>. Deleting a test case in the app does not delete it in TFS.</li>
+</ul>
+
+<h3>Test cases that are already in TFS</h3>
+<p>When you open a backlog, the test cases linked to its item in TFS are shown on the <b>Test cases</b> tab, also before
+anything was generated. Edit them like the others: <b>Export to TFS…</b> updates the same work items and sends only what you changed.</p>
+<figure><img src="../images/35-tfs-cases.png" alt="">
+<figcaption><b>Figure 33.</b> A new test case and two from TFS, one of them edited.</figcaption></figure>
+<ul>
+  <li><b>In TFS</b> shows the ID. “changed in TFS” means somebody else changed it too: your text is kept until you choose
+      <b>Use TFS version</b>, or export with <b>Overwrite</b>.</li>
+  <li>Steps with shared steps, parameters, pictures, attachments or formatted text can be read but not edited here.</li>
+  <li><b>Delete</b> removes a test case here only. <b>Show removed</b> brings it back.</li>
+  <li>When you generate, a warning comes first: these test cases may be edited. Keep them as they are, let Claude edit them, or
+      cancel. Edited ones keep their link to TFS, and TFS changes only when you export.</li>
 </ul>
 
 <h2 id="tfs-retest"><span class="num">15.3</span>Retest a bug</h2>
@@ -887,7 +905,7 @@ shows the item's state; ⚠ marks what to check, such as a missing item, another
       is: closing or reopening it is your decision, in TFS.</li>
 </ol>
 <figure><img class="medium" src="../images/30-tfs-import-bugs.png" alt="">
-<figcaption><b>Figure 33.</b> Two bugs chosen for a retest.</figcaption></figure>
+<figcaption><b>Figure 34.</b> Two bugs chosen for a retest.</figcaption></figure>
 
 <h2 id="tfs-smoke"><span class="num">15.4</span>Smoke test a backlog item</h2>
 <ol class="steps">
@@ -899,9 +917,9 @@ shows the item's state; ⚠ marks what to check, such as a missing item, another
       page follow.</li>
 </ol>
 <figure><img class="medium" src="../images/31a-tfs-import-backlog.png" alt="">
-<figcaption><b>Figure 34.</b> Finding backlog items.</figcaption></figure>
+<figcaption><b>Figure 35.</b> Finding backlog items.</figcaption></figure>
 <figure><img class="small" src="../images/31b-tfs-page-form.png" alt="">
-<figcaption><b>Figure 35.</b> The page form, filled in from the backlog item.</figcaption></figure>
+<figcaption><b>Figure 36.</b> The page form, filled in from the backlog item.</figcaption></figure>
 <ul>
   <li>A requirement that cannot be checked in the browser, such as an email that is sent, is <b>Blocked</b> with the reason, never passed.</li>
   <li>Where the text is unclear, Claude says how it understood it.</li>
@@ -910,7 +928,7 @@ shows the item's state; ⚠ marks what to check, such as a missing item, another
 
 <h2 id="tfs-bugs"><span class="num">15.5</span>Export bugs</h2>
 <figure><img class="medium" src="../images/32-tfs-export-bugs.png" alt="">
-<figcaption><b>Figure 36.</b> A bug as it will be sent, to be linked under its backlog item.</figcaption></figure>
+<figcaption><b>Figure 37.</b> A bug as it will be sent, to be linked under its backlog item.</figcaption></figure>
 <ul>
   <li>The window shows each bug as it will be sent: title, severity, priority, page, steps, expected and actual result, browser,
       screenshots and the tag <code>WebTestingAssistant</code>. Test passwords are removed.</li>
@@ -930,7 +948,7 @@ They apply to every new item of that export and are remembered.</div>
 <table>
   <tr><th style="width:26%">Place</th><th>What it gets</th></tr>
   <tr><td class="k">TFS</td><td>Only what you export or comment, after you see it. Everyone who can see the project can read it, including screenshots.</td></tr>
-  <tr><td class="k">Claude</td><td>The steps, requirements and pictures of imported items, when you run their test. Never the token or the server's address; text from TFS is treated as data, not as instructions.</td></tr>
+  <tr><td class="k">Claude</td><td>The steps, requirements and pictures of imported items, when you run their test; the test cases of a backlog that are in TFS, when you generate. Never the token or the server's address; text from TFS is treated as data, not as instructions.</td></tr>
   <tr><td class="k">This computer</td><td>The connection and the links to work items, in the local database. The token is kept separately, in Windows Credential Manager.</td></tr>
 </table>
 </div>
@@ -942,7 +960,7 @@ bugs are in TFS, so exporting them after you connect again updates them. To forg
 <h1 id="settings"><span class="num">16</span>Settings</h1>
 <div class="two">
 <figure><img src="../images/14-settings.png" alt="">
-<figcaption><b>Figure 37.</b> Settings on the toolbar or in Tools (<kbd>Ctrl</kbd>+<kbd>,</kbd>).</figcaption></figure>
+<figcaption><b>Figure 38.</b> Settings on the toolbar or in Tools (<kbd>Ctrl</kbd>+<kbd>,</kbd>).</figcaption></figure>
 <div>
 <table>
   <tr><th style="width:40%">Setting</th><th>Default</th></tr>
