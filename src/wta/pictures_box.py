@@ -270,6 +270,10 @@ class PicturesBox(QWidget):
         self.add_button.setEnabled(self._room() > 0)
         self.paste_button.setEnabled(self._room() > 0)
 
+    def set_pictures(self, drafts: list[PictureDraft]) -> None:
+        self.drafts = list(drafts)
+        self._refresh(select=0)
+
     def pictures(self) -> list[PictureDraft]:
         return list(self.drafts)
 

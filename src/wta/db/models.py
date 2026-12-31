@@ -137,7 +137,9 @@ class LibraryItem(Base):
     source: Mapped[str] = mapped_column(String(300), default="")  # e.g. "Imported from cases.xlsx"
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    requirements: Mapped[str | None] = mapped_column(Text)  # smoke pages: see SmokePage
     tfs_bug_id: Mapped[int | None] = mapped_column(ForeignKey("tfs_bug.id", ondelete="SET NULL"))  # imported from
+    tfs_pbi_id: Mapped[int | None] = mapped_column(ForeignKey("tfs_imported_pbi.id", ondelete="SET NULL"))  # same
     # The designer test case this came from; links its bugs to the exported test case.
     designer_case_id: Mapped[int | None] = mapped_column(ForeignKey("designer_test_case.id", ondelete="SET NULL"))
 
@@ -178,6 +180,8 @@ class Scenario(Base):
     template_id: Mapped[int | None] = mapped_column(ForeignKey("library_item.id", ondelete="SET NULL"))
     # The TFS bug this scenario retests; kept when the library item is deleted.
     tfs_bug_id: Mapped[int | None] = mapped_column(ForeignKey("tfs_bug.id", ondelete="SET NULL"))
+    # The TFS backlog item this smoke test checks; its bugs can link to it.
+    tfs_pbi_id: Mapped[int | None] = mapped_column(ForeignKey("tfs_imported_pbi.id", ondelete="SET NULL"))
     # The designer test case this came from; links its bugs to the exported test case.
     designer_case_id: Mapped[int | None] = mapped_column(ForeignKey("designer_test_case.id", ondelete="SET NULL"))
     session: Mapped[TestSession] = relationship(back_populates="scenarios")
@@ -213,6 +217,8 @@ class SmokePage(Base):
     login_needed: Mapped[bool] = mapped_column(Boolean, default=False)
     page_information: Mapped[str] = mapped_column(Text, default="")
     expected_elements: Mapped[str] = mapped_column(Text, default="")
+    # What the page must do, typed or from a TFS backlog item; each becomes a check. NULL for pages before 1.3.9.
+    requirements: Mapped[str | None] = mapped_column(Text)
 
     scenario: Mapped[Scenario] = relationship(back_populates="smoke_page")
 

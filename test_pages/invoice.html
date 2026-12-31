@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New invoice (test page)</title>
+<link rel="icon" href="data:,">
+<style>
+  body { font-family: "Segoe UI", sans-serif; margin: 24px; max-width: 480px; }
+  label { display: block; margin-top: 12px; }
+  input { font-size: 16px; padding: 6px; width: 100%; box-sizing: border-box; }
+  button { margin-top: 16px; font-size: 16px; padding: 6px 16px; }
+  #error { color: #b00; margin-top: 12px; }
+</style>
+</head>
+<body>
+<!-- Local test page for smoke tests with requirements. Deliberate bug: the tax is 10%, not the 15% asked for. -->
+<h1>New invoice</h1>
+<form id="form" novalidate>
+  <label for="customer">Customer</label>
+  <input id="customer">
+  <label for="amount">Amount</label>
+  <input id="amount" inputmode="decimal">
+  <button type="submit">Save invoice</button>
+</form>
+<div id="error" role="alert"></div>
+<p>Tax: <output id="tax">0.00</output></p>
+<p>Total: <output id="total">0.00</output></p>
+<div id="message" role="status"></div>
+<script>
+  const field = id => document.getElementById(id);
+  field("form").addEventListener("submit", event => {
+    event.preventDefault();
+    const amount = Number(field("amount").value);
+    field("message").textContent = "";
+    if (!field("customer").value.trim()) { field("error").textContent = "يجب إدخال اسم العميل"; return; }
+    if (!(amount > 0)) { field("error").textContent = "Enter an amount above 0."; return; }
+    field("error").textContent = "";
+    field("tax").textContent = (amount * 0.10).toFixed(2);
+    field("total").textContent = (amount * 1.10).toFixed(2);
+    field("message").textContent = "Invoice saved.";
+  });
+</script>
+</body>
+</html>

@@ -19,6 +19,8 @@ from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWebEngineCore import QWebEnginePage
 from PySide6.QtWidgets import QApplication
 
+from wta import __version__
+
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "docs" / "source" / "documentation.html"
 OUTPUT = ROOT / "docs" / "Web-Testing-Assistant-Documentation.pdf"
@@ -89,6 +91,8 @@ def main() -> int:
     if not loaded[0]:
         raise SystemExit(f"Could not load {SOURCE}")
     time.sleep(0.5)
+    run_js(app, page, "document.querySelectorAll('.version').forEach(e => { e.textContent = %s; }); 1"
+           % json.dumps(__version__))
     headings = json.loads(run_js(app, page, HEADINGS_JS))
 
     draft = OUTPUT.with_suffix(".draft.pdf")

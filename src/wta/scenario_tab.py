@@ -91,7 +91,8 @@ class ScenarioTab(QWidget):
         self.batch_combo = QComboBox()
         self.new_batch_button = QPushButton("New batch…")
         self.tfs_import_button = QPushButton("Import from TFS…")
-        self.tfs_import_button.setToolTip("Make scenarios from TFS bugs, to retest them")
+        self.tfs_import_button.setToolTip("Make smoke pages from TFS backlog items, to check their requirements"
+                                          if self.smoke else "Make scenarios from TFS bugs, to retest them")
         self.run_button = QPushButton("Run batch")
         self.run_button.setToolTip("Run Claude Code on scenarios in this batch that have no results or need a re-run")
         self.run_button.setStyleSheet("font-weight: bold;")
@@ -269,7 +270,7 @@ class ScenarioTab(QWidget):
     def load_tfs_connection(self) -> None:
         """Show the TFS buttons only when there is a TFS connection."""
         self.tfs_connected = tfs_store.load(self.db) is not None
-        self.tfs_import_button.setVisible(not self.smoke and self.tfs_connected)
+        self.tfs_import_button.setVisible(self.tfs_connected)
         self.tfs_export_button.setVisible(self.tfs_connected)
         self._show_bug_in_tfs(self._current_step())
 
@@ -277,11 +278,11 @@ class ScenarioTab(QWidget):
         if self.session_id is None:
             return
         room = MAX_SCENARIOS_PER_BATCH - self.scenario_list.count()
-        dialog = TfsImportDialog(self.db, self.session_id, self.batch, room, self.vault, self)
+        dialog = TfsImportDialog(self.db, self.session_id, self.batch, room, self.vault, self, self.kind)
         dialog.exec()
         if dialog.imported:
             self._load_scenarios(select_id=dialog.last_scenario_id)
-            snackbar.show(self, f"Imported {dialog.imported} bug(s) from TFS.")
+            snackbar.show(self, f"Imported {dialog.imported} {'backlog item' if self.smoke else 'bug'}(s) from TFS.")
 
     def comment_on_tfs_bug(self) -> None:
         scenario = self._current_scenario()
@@ -418,6 +419,7 @@ class ScenarioTab(QWidget):
                                        + self._run_as_text(scenario, accounts, multi))
                 item.setToolTip(
                     f"How to reach it: {page.how_to_reach or '—'}\nLogin needed: {'yes' if page.login_needed else 'no'}"
+                    + (f"\nRequirements:\n{page.requirements[:600]}" if page.requirements else "")
                 )
             else:
                 item = QListWidgetItem(f"{scenario.position}. {scenario.name}"

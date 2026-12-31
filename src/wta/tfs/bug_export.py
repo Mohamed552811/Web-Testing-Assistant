@@ -20,6 +20,14 @@ SYSTEM_INFO = "Microsoft.VSTS.TCM.SystemInfo"
 TAG = "WebTestingAssistant"
 RELATED = "System.LinkTypes.Related"  # to the bug that was retested
 TESTED_BY = cases.TESTED_BY  # to the test case that found it
+CHILD = "System.LinkTypes.Hierarchy-Reverse"  # the bug's link to its parent
+NO_LINK = ""
+# A link type is named after the other end; these say what the bug becomes. The rest keep the server's name.
+_BUG_SIDE = {RELATED: "Related to the item", CHILD: "Child of the item",
+             "System.LinkTypes.Hierarchy-Forward": "Parent of the item",
+             "System.LinkTypes.Dependency-Forward": "Predecessor of the item",
+             "System.LinkTypes.Dependency-Reverse": "Successor of the item"}
+_NOT_OFFERED = ("Remote", "Microsoft.VSTS.TestCase.")  # other servers, and shared steps of test cases
 _COMPARED = (TITLE, REPRO_STEPS, SYSTEM_INFO, SEVERITY, PRIORITY, cases.DESCRIPTION)
 
 
@@ -44,6 +52,8 @@ class BugItem:
     fields: dict
     files: tuple[tuple[str, Path], ...] = ()  # (name in TFS, file)
     links: tuple[tuple[str, int], ...] = ()  # (link type, work item ID)
+    backlog_id: int | None = None  # the backlog item its smoke test checks
+    backlog_link: str = NO_LINK  # how to link to it, chosen in the export
     # From the last export; empty for a new bug.
     tfs_id: int | None = None
     sent: str = ""
@@ -70,6 +80,7 @@ class Target:
     kind: str  # its name for bugs
     fields: frozenset[str]
     required: list[RequiredField] = field(default_factory=list)  # that the app does not fill in itself
+    link_types: list[tuple[str, str]] = field(default_factory=list)  # (link type, name) for the backlog item
 
 
 # --- one bug as TFS fields ----------------------------------------------------------------------------
@@ -96,14 +107,29 @@ def file_name(step_order: int, path: Path) -> str:
 # --- talking to the server ----------------------------------------------------------------------------
 
 
-def target(client: TfsClient, sample: dict | None = None) -> Target:
-    """sample: the fields of a bug that is going to be exported, to find out what else the project requires."""
+def link_types(client: TfsClient) -> list[tuple[str, str]]:
+    """How a bug can be linked to its backlog item: the usual ways first."""
+    answer = client.call("GET", "/wit/workitemrelationtypes", in_project=False)
+    offered = {}
+    for kind in answer["value"]:
+        ref, about = kind["referenceName"], kind.get("attributes") or {}
+        if about.get("usage") == "workItemLink" and about.get("enabled", True) \
+                and not any(part in ref for part in _NOT_OFFERED):
+            offered[ref] = _BUG_SIDE.get(ref, kind.get("name") or ref)
+    usual = [ref for ref in (RELATED, CHILD) if ref in offered]
+    others = sorted(set(offered) - set(usual), key=lambda ref: offered[ref].casefold())
+    return [(ref, offered[ref]) for ref in usual + others]
+
+
+def target(client: TfsClient, sample: dict | None = None, with_links: bool = False) -> Target:
+    """sample: the fields of a bug that is going to be exported, to find out what else the project requires.
+    with_links: also read the link types."""
     areas, iterations = cases.paths(client)
     kind = bug_types(client)[0]
     answer = client.call("GET", f"/wit/workitemtypes/{urllib.parse.quote(kind, safe='')}/fields")
     known = frozenset(f["referenceName"] for f in answer["value"])
     needed = missing(client, kind, _accepted(sample, known))[0] if sample else []
-    return Target(areas, iterations, kind, known, needed)
+    return Target(areas, iterations, kind, known, needed, link_types(client) if with_links else [])
 
 
 def still_missing(client: TfsClient, where: Target, item: BugItem, area: str, iteration: str,
@@ -154,6 +180,10 @@ def _links(client: TfsClient, links: list[tuple[str, int]]) -> list[dict]:
              "value": {"rel": kind, "url": f"{client.collection}/_apis/wit/workItems/{tfs_id}"}} for kind, tfs_id in links]
 
 
+def _is_linked(item: dict, tfs_id: int) -> bool:
+    return any(str(r.get("url")).casefold().endswith(f"/workitems/{tfs_id}") for r in item.get("relations") or ())
+
+
 def _set(fields: dict) -> list[dict]:
     return [{"op": "add", "path": f"/fields/{name}", "value": value} for name, value in fields.items()]
 
@@ -163,7 +193,9 @@ def export_bug(client: TfsClient, where: Target, item: BugItem, area: str, itera
     """Create the bug, or update the one it became earlier. Area, iteration and `extra` (fields the project
     requires) are only for new bugs. Raises TfsError or OSError (a screenshot that cannot be read)."""
     fields = _accepted(item.fields, where.fields)
-    sent = _digest(fields, [name for name, _path in item.files], sorted(item.links))
+    to_backlog = [(item.backlog_link, item.backlog_id)] if item.backlog_link and item.backlog_id else []
+    # Not which link: choosing another one does not change a bug that has its link.
+    sent = _digest(fields, [name for name, _path in item.files], sorted(item.links), *(i for _kind, i in to_backlog))
     tfs_id, theirs = (None if item.as_new else item.tfs_id), False
     current, note = None, ""
     if tfs_id is not None:
@@ -183,7 +215,8 @@ def export_bug(client: TfsClient, where: Target, item: BugItem, area: str, itera
     if current is None:
         patch = _set({**fields, **(extra or {}), "System.AreaPath": area, "System.IterationPath": iteration})
         answer = client.call("POST", f"/wit/workitems/${urllib.parse.quote(where.kind, safe='')}", patch=True,
-                             body=patch + _links(client, list(item.links)) + _attach(client, list(item.files)))
+                             body=patch + _links(client, [*item.links, *to_backlog])
+                             + _attach(client, list(item.files)))
         return BugResult(item.step_id, CREATED, answer["id"], note, sent, _seen(client, answer["id"]))
 
     values = current["fields"]
@@ -195,6 +228,7 @@ def export_bug(client: TfsClient, where: Target, item: BugItem, area: str, itera
     fields[TAGS] = "; ".join(cases.split_tags(f"{values.get(TAGS) or ''}; {TAG}"))  # keep the tags added in TFS
     attached = {(r.get("attributes") or {}).get("name") for r in current.get("relations") or ()}
     links = [(kind, i) for kind, i in item.links if i != tfs_id and i not in cases.related(current, kind)]
+    links += [(kind, i) for kind, i in to_backlog if i != tfs_id and not _is_linked(current, i)]
     patch = [{"op": "test", "path": "/rev", "value": current["rev"]}, *_set(fields), *_links(client, links),
              *_attach(client, [f for f in item.files if f[0] not in attached])]
     client.call("PATCH", f"/wit/workitems/{tfs_id}", body=patch, patch=True, in_project=False)

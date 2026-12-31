@@ -24,6 +24,8 @@ class TfsConnection(Base):
     last_iteration: Mapped[str | None] = mapped_column(Text)
     # What was filled in for fields the project requires: JSON {"bug" or "case": {reference name: text}}.
     field_values: Mapped[str | None] = mapped_column(Text)
+    # How an exported bug was last linked to its backlog item: a link type, "" for no link, NULL when never chosen.
+    bug_link: Mapped[str | None] = mapped_column(String(200))
 
 
 class TfsBacklog(Base):
@@ -74,6 +76,21 @@ class TfsBug(Base):
     imported_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     __table_args__ = (UniqueConstraint("collection_url", "tfs_id", name="uq_tfs_bug"),)
+
+
+class TfsImportedPbi(Base):
+    """A backlog item that was imported for a smoke test."""
+
+    __tablename__ = "tfs_imported_pbi"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    collection_url: Mapped[str] = mapped_column(Text)
+    project: Mapped[str] = mapped_column(String(200))
+    tfs_id: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(Text, default="")
+    imported_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("collection_url", "tfs_id", name="uq_tfs_imported_pbi"),)
 
 
 class TfsBugComment(Base):

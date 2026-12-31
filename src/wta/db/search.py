@@ -78,7 +78,8 @@ def search(db: Database, query: str, limit: int = MAX_HITS) -> list[Hit]:
             hits.append(Hit("Site note", note.site, snippet(note.note, query), site=note.site))
         for item in orm.scalars(select(LibraryItem).where(or_(
                 LibraryItem.name.ilike(like), LibraryItem.test_steps.ilike(like), LibraryItem.url.ilike(like),
-                LibraryItem.page_information.ilike(like))).limit(limit)):
-            text = _first_match(query, item.name, item.test_steps, item.url, item.page_information)
+                LibraryItem.page_information.ilike(like), LibraryItem.requirements.ilike(like))).limit(limit)):
+            text = _first_match(query, item.name, item.test_steps, item.url, item.page_information,
+                                item.requirements or "")
             hits.append(Hit("Library", item.name, snippet(text, query)))
     return hits[:limit]

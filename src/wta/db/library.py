@@ -41,7 +41,20 @@ def fill(item: LibraryItem, data: ItemInput) -> None:
         item.kind, item.name, item.url = ScenarioKind.SMOKE, page.page_name, page.url
         item.how_to_reach, item.login_needed = page.how_to_reach, page.login_needed
         item.page_information, item.expected_elements = page.page_information, page.expected_elements
+        item.requirements = page.requirements
     item.updated_at = utcnow()
+
+
+def fill_page(scenario: Scenario, item: LibraryItem) -> None:
+    """Write the item's page fields into a smoke test."""
+    if scenario.smoke_page is None:
+        scenario.smoke_page = SmokePage()
+    page = scenario.smoke_page
+    scenario.name, scenario.goal = item.name, f"Smoke test of {item.url}"
+    page.page_name, page.url, page.how_to_reach, page.login_needed = item.name, item.url, item.how_to_reach, \
+        item.login_needed
+    page.page_information, page.expected_elements = item.page_information, item.expected_elements
+    page.requirements = item.requirements
 
 
 def add_items(db: Database, items: list[ItemInput]) -> list[LibraryItem]:
@@ -87,7 +100,8 @@ def delete_item(db: Database, item_id: int) -> None:
 def item_input(item: LibraryItem) -> ItemInput:
     if item.kind == ScenarioKind.SMOKE:
         return ItemInput(page=SmokePageInput(item.name, item.url, item.how_to_reach, item.login_needed,
-                                             item.page_information, item.expected_elements), source=item.source)
+                                             item.page_information, item.expected_elements, item.requirements or ""),
+                         source=item.source)
     return ItemInput(scenario=ScenarioInput(item.name, item.test_steps, item.expected_result, item.test_data),
                      source=item.source)
 
@@ -98,15 +112,15 @@ def save_scenario(db: Database, scenario_id: int) -> tuple[LibraryItem, bool]:
     with db.Session.begin() as orm:
         scenario = _get(orm, Scenario, scenario_id)
         page = scenario.smoke_page
-        data = ItemInput(page=SmokePageInput(page.page_name, page.url, page.how_to_reach, page.login_needed,
-                                             page.page_information, page.expected_elements)) if page else \
+        data = ItemInput(page=SmokePageInput.of(page)) if page else \
             ItemInput(scenario=ScenarioInput(scenario.name, scenario.test_steps or "", scenario.expected_result or "",
                                              scenario.test_data or ""))
         data = data.cleaned()
         row = orm.get(LibraryItem, scenario.template_id) if scenario.template_id is not None else None
         created = row is None
         if created:
-            row = LibraryItem(tfs_bug_id=scenario.tfs_bug_id, designer_case_id=scenario.designer_case_id)
+            row = LibraryItem(tfs_bug_id=scenario.tfs_bug_id, tfs_pbi_id=scenario.tfs_pbi_id,
+                              designer_case_id=scenario.designer_case_id)
             orm.add(row)
         fill(row, data)
         orm.flush()
@@ -120,12 +134,9 @@ def add_one(orm, session_id: int, batch: int, item: LibraryItem) -> Scenario:
     Raises BatchFullError."""
     scenario = Scenario(session_id=session_id, batch_number=batch, kind=item.kind, name=item.name,
                         position=_next_position(orm, session_id, batch, item.kind), template_id=item.id,
-                        tfs_bug_id=item.tfs_bug_id, designer_case_id=item.designer_case_id)
+                        tfs_bug_id=item.tfs_bug_id, tfs_pbi_id=item.tfs_pbi_id, designer_case_id=item.designer_case_id)
     if item.kind == ScenarioKind.SMOKE:
-        scenario.goal = f"Smoke test of {item.url}"
-        scenario.smoke_page = SmokePage(page_name=item.name, url=item.url, how_to_reach=item.how_to_reach,
-                                        login_needed=item.login_needed, page_information=item.page_information,
-                                        expected_elements=item.expected_elements)
+        fill_page(scenario, item)
     else:
         scenario.test_steps = item.test_steps or None
         scenario.expected_result = item.expected_result or None
